@@ -37,10 +37,16 @@ def reasons(blocked: Blocked) -> list[Reason]:
             blocked.newest.get(fact.package) == fact.versions,
             fact.needs,
             fact.constraint,
-            paths.get(fact.package, ()),
+            route(fact, paths),
         )
         for fact in shown
     ]
+
+
+def route(fact: Fact, paths: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
+    if fact.through:
+        return (*paths.get(fact.through, ()), fact.through)
+    return paths.get(fact.package, ())
 
 
 def is_later(first: Fact, second: Fact, blocked: Blocked) -> bool:

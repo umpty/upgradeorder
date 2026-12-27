@@ -10,6 +10,7 @@ from typing import Any
 
 from upgradeorder.known import Known, save
 from upgradeorder.model import Package
+from upgradeorder.read import npm
 from upgradeorder.read.composer import release
 
 SCRIPT = Path(sys.executable).with_name("upgradeorder")
@@ -68,6 +69,23 @@ class Work:
         """A package of somebody else on the registry."""
         releases = {version: release(values, version) for version, values in versions.items()}
         self.known.packages.setdefault("composer", {})[name] = Package(name, releases)
+
+    def npm(self, name: str, values: Mapping[str, object], *versions: str) -> Path:
+        """A clone of an npm package that never changed what it asks for."""
+        place = self.top / name.replace("/", "-")
+        for number, version in enumerate(versions or [""]):
+            self.write(place.name, {"name": name, **values}, "package.json")
+            if number == 0:
+                git(place, "init", "-q", "-b", "main")
+            git(place, "add", ".")
+            git(place, "commit", "-q", "--allow-empty", "-m", "change")
+            if version:
+                git(place, "tag", version)
+        return place
+
+    def npm_package(self, name: str, versions: Mapping[str, Mapping[str, object]]) -> None:
+        releases = {version: npm.release(values, version) for version, values in versions.items()}
+        self.known.packages.setdefault("npm", {})[name] = Package(name, releases)
 
     def frame(self) -> None:
         self.package(
