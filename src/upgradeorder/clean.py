@@ -16,11 +16,12 @@ LONGEST = 300
 
 def clean(text: str) -> str:
     """One line, with nothing that steers a terminal, hides itself or opens a door."""
-    text = CREDENTIALS.sub("***@", text)
+    length = len(text)
+    text = CREDENTIALS.sub("***@", text[: 10 * LONGEST])
     text = SECRET.sub(r"\1***", text)
     text = TOKEN.sub("***", text)
     if len(text) > LONGEST:
-        text = f"{text[:LONGEST]}... ({len(text)} characters)"
+        text = f"{text[:LONGEST]}... ({length} characters)"
     return "".join(
         f"\\u{{{ord(sign):x}}}"
         if unicodedata.category(sign) in HIDDEN or (sign.isspace() and sign != " ")

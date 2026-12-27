@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import cache, total_ordering
 
-from upgradeorder.rules.base import RuleError
+from upgradeorder.rules.base import RuleError, check_length
 
 STABILITIES = ("dev", "alpha", "beta", "rc", "stable")
 STABLE = STABILITIES.index("stable")
@@ -30,7 +30,7 @@ PHP_MINORS = (
 )
 PARTS = 4
 
-MODIFIER = r"(?:[._-]?(?:(stable|beta|b|rc|alpha|a|patch|pl|p)((?:[.-]?[0-9]+)*)?)?([.-]?dev)?)"
+MODIFIER = r"(?:[._-]?(?:(stable|beta|b|rc|alpha|a|patch|pl|p)((?:[.-]?[0-9]++)*+)?)?([.-]?dev)?)"
 NUMBERS = r"v?([0-9]{1,8})(?:\.([0-9]{1,18}))?(?:\.([0-9]{1,18}))?(?:\.([0-9]{1,18}))?"
 CLASSIC = re.compile(rf"{NUMBERS}{MODIFIER}")
 SPECIFIC = re.compile(rf"{NUMBERS}((?:\.[x*])*){MODIFIER}")
@@ -90,6 +90,7 @@ def raised(numbers: tuple[int, ...], position: int) -> Version:
 
 @cache
 def parse_version(text: str) -> Version:
+    check_length(text)
     raw = text.strip()
     if raw.lower().startswith("dev-"):
         return Version((), 0, branch=raw[4:])
@@ -136,6 +137,7 @@ class Constraint:
 
 @cache
 def parse_constraint(text: str) -> Constraint:
+    check_length(text)
     groups = []
     for alternative in OR.split(text.strip()):
         if not alternative:

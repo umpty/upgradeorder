@@ -1,9 +1,17 @@
 from collections.abc import Iterable
 from typing import Protocol
 
+LONGEST = 2000
+
 
 class RuleError(ValueError):
     """A version or a constraint that the package manager would refuse as well."""
+
+
+def check_length(text: str) -> None:
+    """Keeps a hostile text from taking hours."""
+    if len(text) > LONGEST:
+        raise RuleError(f"{text[:40]}... is longer than {LONGEST} characters")
 
 
 class Rules(Protocol):

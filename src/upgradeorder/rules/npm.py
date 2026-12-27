@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache, total_ordering
 
-from upgradeorder.rules.base import RuleError
+from upgradeorder.rules.base import RuleError, check_length
 
 LARGEST = 9007199254740991
 PARTS = 3
@@ -51,6 +51,7 @@ def identifiers(text: str | None) -> tuple[int | str, ...]:
 
 @cache
 def parse_version(text: str) -> Version:
+    check_length(text)
     match = FULL.fullmatch(text.strip())
     if not match:
         raise RuleError(f"{text} is not a version")
@@ -88,7 +89,8 @@ def group_allows(group: tuple[Comparator, ...], version: Version) -> bool:
 
 @cache
 def parse_constraint(text: str) -> Constraint:
-    groups = []
+    check_length(text)
+    groups: list[tuple[Comparator, ...]] = []
     for alternative in text.split("||"):
         if hyphen := HYPHEN.fullmatch(alternative):
             groups.append(tuple(hyphen_comparators(hyphen[1], hyphen[6])))

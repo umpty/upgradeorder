@@ -12,7 +12,8 @@ from upgradeorder.registry.web import Web, WebError
 from upgradeorder.rules.composer import ComposerRules
 
 ADDRESS = "https://repo.packagist.org"
-NAME = re.compile(r"[a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*")
+PART = r"[a-z0-9]++(?:(?:[_.]|-{1,2})[a-z0-9]++)*+"
+NAME = re.compile(rf"{PART}/{PART}")
 RULES = ComposerRules()
 
 
