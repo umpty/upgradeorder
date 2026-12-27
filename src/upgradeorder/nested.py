@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from upgradeorder.model import Kind, Release, Requirement
 from upgradeorder.rules.base import RuleError
-from upgradeorder.solver import ABSENT, Fact, Rule
+from upgradeorder.solver import ABSENT, Fact, Relation, Rule
 from upgradeorder.universe import UNKNOWN, Universe
 
 
@@ -184,10 +184,11 @@ def refusals(inspector: Inspector, names: set[str], *, guess: bool) -> list[Rule
         if findings.impossible:
             rules.append(refusal(inspector, name, findings.shared, findings.impossible[0]))
         elif not guess and findings.unknown:
-            fact = Fact(name, chosen[name], min(findings.unknown), "no data")
+            missing = min(findings.unknown)
+            fact = Fact(name, chosen[name], missing, "", Relation.NOT_KNOWN)
             rules.append(refusal(inspector, name, findings.shared | findings.top, fact))
         elif not guess and findings.doubtful:
-            fact = Fact(name, chosen[name], "", findings.doubtful[0])
+            fact = Fact(name, chosen[name], "", findings.doubtful[0], Relation.NOT_KNOWN)
             rules.append(refusal(inspector, name, findings.shared | findings.top, fact))
     return rules
 

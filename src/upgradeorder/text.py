@@ -6,6 +6,7 @@ from upgradeorder.clean import clean
 from upgradeorder.plan import Blocked, Move, Plan
 from upgradeorder.reasons import Reason, reasons
 from upgradeorder.report import Answer
+from upgradeorder.solver import Relation
 
 LANGUAGES = {"composer": "PHP", "npm": "Node", "python": "Python"}
 SHOWN = 6
@@ -122,14 +123,12 @@ def reason_line(reason: Reason) -> str:
     version = f" {reason.version}" if reason.version else ""
     newest = " (newest)" if reason.newest else ""
     through = f", through {' and '.join(map(clean, reason.through))}" if reason.through else ""
-    match reason.constraint:
-        case "not released":
-            return f"{who}{version} is not released{through}"
-        case "replaced":
-            return f"{who}{version}{newest} replaces {clean(reason.needs)}{through}"
-        case constraint:
-            needs = f"{clean(reason.needs)} {clean(constraint)}"
-            return f"{who}{version}{newest} asks for {needs}{through}"
+    says = {
+        Relation.CONFLICTS: "does not go with",
+        Relation.REPLACES: "takes the place of",
+    }.get(reason.relation, "asks for")
+    other = f"{clean(reason.needs)} {clean(reason.constraint)}".strip()
+    return f"{who}{version}{newest} {says} {other}{through}"
 
 
 def left_lines(answer: Answer) -> Iterator[str]:

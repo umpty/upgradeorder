@@ -98,7 +98,7 @@ def test_an_extra_can_be_in_the_way(django: Work) -> None:
     found = plan(django)
     assert list(steps(found)) == ["acme-a"]
     reason = found["heldBack"][0]["reasons"][0]
-    assert (reason["package"], reason["asksFor"]) == ("tables[web]", "django")
+    assert (reason["package"], reason["other"]) == ("tables[web]", "django")
 
 
 def test_an_extra_of_our_own_is_shown_apart(django: Work) -> None:

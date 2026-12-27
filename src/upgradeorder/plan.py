@@ -11,10 +11,10 @@ from fnmatch import fnmatchcase
 
 from upgradeorder.attempt import Edit, Goal, Impossible, Possible, Subject, attempt, wished_edits
 from upgradeorder.model import BESIDE, Kind, Package, Release, Repository, Requirement, Wish
-from upgradeorder.resolve import NOT_ASKED, Installed, Stuck, resolve
+from upgradeorder.resolve import Installed, Stuck, resolve
 from upgradeorder.rules.base import Rules
 from upgradeorder.scan import published
-from upgradeorder.solver import Fact
+from upgradeorder.solver import Fact, Relation
 from upgradeorder.universe import UNKNOWN, Universe, without_extra
 
 LARGEST_GROUP_TO_SPLIT = 12
@@ -568,16 +568,17 @@ class Planner:
     def is_against(self, fact: Fact) -> bool:
         """Tells whether a requirement shuts out every wished version."""
         wish = self.goal.targets.get(fact.needs)
-        if wish is None or not self.rules.is_constraint(fact.constraint):
+        if wish is None or fact.relation not in {Relation.NEEDS, Relation.CONFLICTS}:
             return False
         wanted = self.universe.mask(fact.needs, wish)
-        return not self.universe.mask(fact.needs, fact.constraint) & wanted
+        named = self.universe.mask(fact.needs, fact.constraint)
+        return not (wanted & ~named if fact.relation == Relation.CONFLICTS else wanted & named)
 
     def doubt(self, name: str, result: Impossible) -> str | None:
         """Why an answer that nothing is possible is not to be trusted."""
         if result.too_hard:
             return "there are too many combinations to try, so nothing was decided"
-        unasked = [fact.needs for fact in result.facts if fact.constraint == NOT_ASKED]
+        unasked = [fact.needs for fact in result.facts if fact.relation == Relation.NOT_ASKED]
         if unasked:
             return f"{unasked[0]} would fit in place of another package, and nothing asks for it"
         accepts_all = self.repositories[name].manifest.lowest_stability == 0

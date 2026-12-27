@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 
 from upgradeorder.model import Kind, Requirement
 from upgradeorder.resolve import Installed, Question, Stuck, resolve
-from upgradeorder.solver import Fact
+from upgradeorder.solver import Fact, Relation
 from upgradeorder.universe import Universe
 
 
@@ -34,7 +34,9 @@ class Impossible:
 
     @property
     def waits_for(self) -> frozenset[str]:
-        return frozenset(fact.package for fact in self.facts if fact.constraint == "not released")
+        return frozenset(
+            fact.package for fact in self.facts if fact.relation == Relation.NOT_RELEASED
+        )
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,11 @@ def attempt(
     base = subject.question(asked, released, guess=guess)
     raised: frozenset[int] = frozenset()
     result = resolve(universe, base)
+    if isinstance(result, Stuck):
+        most = frozenset(place for place, one in enumerate(asked) if one.name != subject.name)
+        hopeless = resolve(universe, replace(base, raised=most))
+        if isinstance(hopeless, Stuck):
+            return Impossible(hopeless.facts, hopeless.too_hard)
     while isinstance(result, Stuck):
         in_the_way = {fact.own for fact in result.facts if fact.own is not None}
         more = (

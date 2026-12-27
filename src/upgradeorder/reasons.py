@@ -5,7 +5,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from upgradeorder.plan import Blocked
-from upgradeorder.solver import Fact
+from upgradeorder.solver import Fact, Relation
+
+TELLING = {Relation.NEEDS, Relation.CONFLICTS, Relation.REPLACES}
 
 
 @dataclass(frozen=True)
@@ -15,6 +17,7 @@ class Reason:
     package: str
     version: str
     newest: bool
+    relation: Relation
     needs: str
     constraint: str
     through: tuple[str, ...]
@@ -28,13 +31,16 @@ def reasons(blocked: Blocked) -> list[Reason]:
         if fact.package and (key not in newest or is_later(fact, newest[key], blocked)):
             newest[key] = fact
     about_wish = [fact for fact in newest.values() if fact in blocked.against]
-    shown = about_wish or list(newest.values()) or list(blocked.facts)
+    others = [fact for fact in blocked.facts if fact.relation in TELLING]
+    shown = about_wish or [fact for fact in newest.values() if fact.relation in TELLING] or others
     paths = routes(blocked.facts)
+    own = blocked.repository.manifest.name
     return [
         Reason(
-            fact.package,
-            fact.versions,
+            fact.package if fact.package != own else "",
+            fact.versions if fact.package != own else "",
             blocked.newest.get(fact.package) == fact.versions,
+            fact.relation,
             fact.needs,
             fact.constraint,
             route(fact, paths),

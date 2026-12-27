@@ -8,8 +8,22 @@ finds nothing there is nothing.
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 ABSENT = 1
+
+
+class Relation(StrEnum):
+    """What a rule is about."""
+
+    NEEDS = "needs"
+    CONFLICTS = "conflicts"
+    REPLACES = "replaces"
+    NOT_RELEASED = "not released"
+    WISH = "wish"
+    ITSELF = "itself"
+    NOT_KNOWN = "not known"
+    NOT_ASKED = "not asked"
 
 
 @dataclass(frozen=True)
@@ -20,6 +34,7 @@ class Fact:
     versions: str
     needs: str
     constraint: str
+    relation: Relation = Relation.NEEDS
     own: int | None = None
     through: str = ""
 

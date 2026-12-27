@@ -118,7 +118,8 @@ def blocked_document(blocked: Blocked) -> dict[str, object]:
                 "package": clean(reason.package) or None,
                 "version": reason.version,
                 "newest": reason.newest,
-                "asksFor": clean(reason.needs),
+                "relation": str(reason.relation),
+                "other": clean(reason.needs),
                 "constraint": clean(reason.constraint),
                 "through": cleaned(reason.through),
             }

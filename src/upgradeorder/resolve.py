@@ -5,12 +5,11 @@ from dataclasses import dataclass, field
 
 from upgradeorder.model import BESIDE, Kind, Requirement
 from upgradeorder.nested import Findings, Inspector, pick, refusals
-from upgradeorder.solver import ABSENT, Fact, Rule, Solver, TooHardError
+from upgradeorder.solver import ABSENT, Fact, Relation, Rule, Solver, TooHardError
 from upgradeorder.universe import UNKNOWN, Universe
 
 ROOT = ""
 MOST_TURNS = 200
-NOT_ASKED = "asked for by nobody"
 
 
 @dataclass(frozen=True)
@@ -77,7 +76,8 @@ def own_picks(universe: Universe, question: Question) -> list[Rule]:
     for name, version in picks(universe, question).items():
         entry = universe.entries[name]
         others = (entry.present | ABSENT) & ~entry.bit(version)
-        rules.append(Rule(((entry.index, others),), Fact(ROOT, "", name, version)))
+        fact = Fact(ROOT, "", name, version, Relation.WISH)
+        rules.append(Rule(((entry.index, others),), fact))
     return rules
 
 
@@ -180,7 +180,8 @@ def asked_rule(universe: Universe, name: str) -> Rule:
         if other != entry.index:
             asker = universe.entries[universe.names[other]]
             terms[other] = (asker.present | ABSENT) & ~versions
-    return Rule(tuple(sorted(terms.items())), Fact(ROOT, "", name, NOT_ASKED))
+    fact = Fact(ROOT, "", name, "", Relation.NOT_ASKED)
+    return Rule(tuple(sorted(terms.items())), fact)
 
 
 def start(universe: Universe, question: Question, name: str) -> int:
@@ -204,13 +205,14 @@ def first_rules(universe: Universe, question: Question) -> list[Rule]:
             and name not in question.released
             and (name != question.name or universe.rules.nested)
         ):
-            fact = Fact(name, entry.planned, name, "not released")
+            fact = Fact(name, entry.planned, name, "", Relation.NOT_RELEASED)
             rules.append(Rule(((entry.index, entry.bit(entry.planned)),), fact))
     for name, constraint in question.targets.items():
         entry = universe.entries[name]
         refused = entry.present & ~universe.mask(name, constraint)
         if refused:
-            rules.append(Rule(((entry.index, refused),), Fact(ROOT, "", name, constraint)))
+            fact = Fact(ROOT, "", name, constraint, Relation.WISH)
+            rules.append(Rule(((entry.index, refused),), fact))
     for place, requirement in enumerate(question.requirements):
         fact = Fact(ROOT, "", requirement.name, requirement.constraint, own=place)
         extra = above(universe, requirement) if place in question.raised else None
@@ -222,7 +224,7 @@ def first_rules(universe: Universe, question: Question) -> list[Rule]:
     if universe.rules.nested:
         return rules
     itself = own.bit(own.planned)
-    fact = Fact(ROOT, "", question.name, "itself")
+    fact = Fact(ROOT, "", question.name, "", Relation.ITSELF)
     rules.append(Rule(((own.index, (own.present | ABSENT) & ~itself),), fact))
     rules += universe.refusals(question.name, itself.bit_length() - 1)
     return rules

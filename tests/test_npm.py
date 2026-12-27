@@ -53,7 +53,8 @@ def test_a_peer_below_a_dependency_is_in_the_way(frame: Work) -> None:
             "package": "icons",
             "version": "2.0.0",
             "newest": True,
-            "asksFor": "frame",
+            "relation": "needs",
+            "other": "frame",
             "constraint": "^18.0.0",
             "through": ["chart"],
         }

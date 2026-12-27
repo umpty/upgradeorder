@@ -52,6 +52,18 @@ def install(values: Json, released: list[Json], step: Json, targets: dict[str, s
     return result.stdout + result.stderr if result.returncode else None
 
 
+def loosened(values: Json, targets: set[str], wish: str) -> Json:
+    """Any later version of everything, with the wish for the packages that it is about."""
+    new = copied(values)
+    for part in ("require", "require-dev"):
+        for name, constraint in new.get(part, {}).items():
+            if name.lower() in targets:
+                new[part][name] = wish
+            elif "/" in name and (lowest := re.search(r"\d+(\.\d+)*", constraint)):
+                new[part][name] = f">={lowest[0]}"
+    return new
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("directory", type=Path)
@@ -93,6 +105,16 @@ def main() -> int:
     for one in plan["heldBack"]:
         reasons = [f"{why['package']} {why['version']}" for why in one["reasons"]]
         print(f"held back {one['repository']}: {', '.join(reasons)} {one['waitsFor']}")
+        values = json.loads((Path(one["path"]) / "composer.json").read_text())
+        for php in ("8.2", "8.4", "8.6"):
+            said = install(
+                loosened(values, set(plan["targets"]), wish),
+                released,
+                {"runtime": php, "rootVersion": None},
+                {target: wish for target in plan["targets"] if "/" in target},
+            )
+            wrong += said is None
+            print(f"  on PHP {php}: {'refused' if said else 'INSTALLS'}", flush=True)
     print(f"{len(plan['notCertain'])} not certain, {wrong} wrong")
     return 1 if wrong else 0
 

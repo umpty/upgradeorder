@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 
 from upgradeorder.model import BESIDE, Kind, Package, Release, Requirement
 from upgradeorder.rules.base import RuleError, Rules
-from upgradeorder.solver import ABSENT, Fact, Rule
+from upgradeorder.solver import ABSENT, Fact, Relation, Rule
 
 UNKNOWN = "?"
 
@@ -403,8 +403,8 @@ class Universe:
         self, entry: Entry, versions: int, other: str, constraint: str | None
     ) -> Iterable[Rule]:
         name = self.names[entry.index]
-        said = "replaced" if constraint is None else f"not {constraint}"
-        fact = Fact(name, self.describe(entry, versions), other, said)
+        relation = Relation.REPLACES if constraint is None else Relation.CONFLICTS
+        fact = Fact(name, self.describe(entry, versions), other, constraint or "", relation)
         refused = {
             index: mask
             for index, mask in self.stand_in_masks(other, constraint).items()
