@@ -103,10 +103,21 @@ def wished_edits(
 def attempt(
     subject: Subject, released: frozenset[str], *, guess: bool = False
 ) -> Possible | Impossible:
+    """With finished versions, and where they are a last resort with the others as well."""
+    answer = attempt_with(subject, released, guess=guess, trials=False)
+    if isinstance(answer, Possible) or answer.too_hard or not subject.universe.has_trials:
+        return answer
+    further = attempt_with(subject, released, guess=guess, trials=True)
+    return further if isinstance(further, Possible) else answer
+
+
+def attempt_with(
+    subject: Subject, released: frozenset[str], *, guess: bool, trials: bool
+) -> Possible | Impossible:
     universe, requirements = subject.universe, subject.requirements
     wished = wished_edits(universe, requirements, subject.goal)
     asked = applied(requirements, wished)
-    base = subject.question(asked, released, guess=guess)
+    base = replace(subject.question(asked, released, guess=guess), trials=trials)
     raised: frozenset[int] = frozenset()
     result = resolve(universe, base)
     if isinstance(result, Stuck):

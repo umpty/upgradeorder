@@ -3,6 +3,7 @@
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 
 from upgradeorder.model import BESIDE, Kind, Package, Release, Requirement, without_extra
 from upgradeorder.rules.base import RuleError, Rules
@@ -235,6 +236,14 @@ class Universe:
                     found |= 1 << place
             self.conditions[key] = found
         return self.conditions[key]
+
+    @cached_property
+    def has_trials(self) -> bool:
+        """Whether an unfinished version can be the only one that works."""
+        return self.rules.falls_back and any(
+            0 in entry.stabilities and any(entry.stabilities) and entry.known
+            for entry in self.entries.values()
+        )
 
     def finished(self, name: str) -> int:
         """The versions that are tried first."""

@@ -396,3 +396,15 @@ def test_members_with_the_same_answer_are_told_once(frame: Work) -> None:
     workspace(frame, *needs)
     text = frame.plan(to="frame:>=3,<4").stdout
     assert "\n  m1, m2, m3, root\n    nothing to change\n    in one lock with the 3 others" in text
+
+
+def test_a_trial_version_is_the_last_thing_that_is_advised(work: Work) -> None:
+    old = {"requires_dist": ["frame<3"]}
+    work.python_package("frame", {"2.0.0": {}, "3.0.0": {}})
+    work.python("app", project("app", "frame>=2,<3", "forms>=1,<2"))
+    work.python_package("forms", {"1.0.0": old, "2.0.0rc1": {}, "3.0.0": {}})
+    changes = answers(work, "frame:>=3,<4")[0]["waves"][0]["repositories"][0]["changes"]
+    assert ("forms", ">=1,<4") in [(one["package"], one["to"]) for one in changes]
+    work.python_package("forms", {"1.0.0": old, "2.0.0rc1": {}, "3.0.0": old})
+    text = work.plan(to="frame:>=3,<4").stdout
+    assert "takes forms 2.0.0rc1, which is not finished: no other works" in text
