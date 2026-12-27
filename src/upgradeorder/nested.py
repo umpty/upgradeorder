@@ -10,6 +10,7 @@ can. So what comes first decides where the rest can go.
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from heapq import heappop, heappush
 
 from upgradeorder.model import Kind, Release, Requirement
@@ -65,11 +66,12 @@ class Copy:
 class Directory:
     """The packages next to each other below one package, and why some were not needed there."""
 
-    path: str
+    path: tuple[int, ...]
     owner: Release
     copies: dict[str, Copy] = field(default_factory=dict)
     skipped: dict[str, Why] = field(default_factory=dict)
     replaced: set[str] = field(default_factory=set)
+    askers: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
 
     def reason(self, name: str) -> Why:
         copy = self.copies.get(name)
@@ -112,9 +114,10 @@ def pick(universe: Universe, need: Requirement, released: frozenset[str]) -> str
     return entry.versions[(good or allowed).bit_length() - 2]
 
 
-def in_order(path: str) -> list[int]:
+@lru_cache(maxsize=1 << 16)
+def in_order(path: str) -> tuple[int, ...]:
     """Sorts as npm does: signs, then digits, then letters without looking at their case."""
-    return [SIGNS.index(sign) if sign in SIGNS else LAST + ord(sign.lower()) for sign in path]
+    return tuple(SIGNS.index(sign) if sign in SIGNS else LAST + ord(sign.lower()) for sign in path)
 
 
 class Tree:
@@ -126,10 +129,11 @@ class Tree:
         self.universe = universe
         self.released = released
         self.chosen = chosen
-        self.top = Directory("node_modules", Release(""))
+        self.top = Directory(in_order("node_modules/"), Release(""))
         self.top.copies = {name: Copy(one, NO_REASON) for name, one in chosen.items()}
         self.findings = Findings()
-        self.waiting: list[tuple[int, list[int], int, Node]] = []
+        self.waiting: list[tuple[int, tuple[int, ...], int, Node]] = []
+        self.nodes: list[Node] = []
         self.count = 0
 
     def build(self, names: Iterable[str]) -> Findings:
@@ -144,23 +148,44 @@ class Tree:
             if self.count > MOST_COPIES:
                 self.note(node, not_known(text="npm would install too many copies to look at"))
                 break
-            here = node.place[-1].copies[node.name]
-            if here.version == node.release.version:
+            if self.is_still_there(node):
                 self.fill(node)
+        for node in self.nodes:
+            if self.is_still_there(node):
+                self.look_again(node)
         return self.findings
+
+    def is_still_there(self, node: Node) -> bool:
+        """Another version can have taken its place since."""
+        return node.place[-1].copies[node.name].version == node.release.version
+
+    def look_again(self, node: Node) -> None:
+        """What came later can be in sight of a package that it does not go with."""
+        for peer in self.peers(node.name, node.release.version):
+            present, why = self.look(peer.name, node.place, peer.constraint)
+            if present and not self.fits(peer, present.version):
+                text = (
+                    f"{node.name} {node.release.version} asks for {peer.name} {peer.constraint} "
+                    f"and could end up next to {present.version}"
+                )
+                self.note(node, not_known(text=text), why)
 
     def add(self, node: Node) -> None:
         self.count += 1
+        self.nodes.append(node)
+        for peer in self.peers(node.name, node.release.version):
+            node.place[-1].askers[peer.name].add(node.name)
         self.findings.versions.add((node.name, node.release.version))
-        path = f"{node.place[-1].path}/{node.name}"
-        heappush(self.waiting, (len(node.place), in_order(path), self.count, node))
+        path = node.place[-1].path + in_order(node.name)
+        heappush(self.waiting, (len(node.place), path, self.count, node))
 
     def note(self, node: Node, fact: Fact, why: Why = NO_REASON) -> None:
         self.findings.problems[Problem(fact, node.copy.why | why, node.source)] = None
 
     def fill(self, node: Node) -> None:
         """Installs what a package needs, one by one: each goes up with its peers first."""
-        own = Directory(f"{node.place[-1].path}/{node.name}/node_modules", node.release)
+        path = node.place[-1].path + in_order(f"{node.name}/node_modules/")
+        own = Directory(path, node.release)
         needs = [one for one in node.release.requirements if one.kind == Kind.NEEDS]
         for need in sorted(needs, key=lambda one: in_order(one.name)):
             before = dict(own.copies)
@@ -185,8 +210,7 @@ class Tree:
             self.note(node, not_known(name), copy.why)
             return
         higher, why = self.highest(name, release, (*node.place, own))
-        if higher[-1] is own:
-            self.check_optional(node, own, name, release)
+        self.check_optional(node, higher, name, release, copy.why | why)
         lifted = Copy(copy.version, copy.why | why | node.copy.why, copy.users)
         if len(higher) == 1:
             lifted.why |= {Test(name, f"{LIFTED}{copy.version}")}
@@ -201,16 +225,15 @@ class Tree:
         higher[-1].copies[name] = lifted
         self.add(Node(name, release, higher, lifted, node.source))
 
-    def check_optional(self, node: Node, own: Directory, name: str, release: Release) -> None:
-        """An optional peer that does not fit is in the way of what cannot go any higher."""
+    def check_optional(
+        self, node: Node, place: Place, name: str, release: Release, why: Why
+    ) -> None:
+        """An optional peer that does not fit is only in the way where a package ends up."""
         for peer in self.peers(name, release.version):
-            if peer.optional:
-                present, why = self.look(peer.name, (*node.place, own), peer.constraint)
-                if present and not self.fits(peer, present.version):
-                    fact = Fact(
-                        name, release.version, peer.name, peer.constraint, through=node.name
-                    )
-                    self.note(node, fact, why | own.reason(name))
+            present, seen = self.look(peer.name, place, peer.constraint)
+            if peer.optional and present and not self.fits(peer, present.version):
+                fact = Fact(name, release.version, peer.name, peer.constraint, through=node.name)
+                self.note(node, fact, why | seen)
 
     def join(self, node: Node, own: Directory, need: Requirement) -> None:
         """What fits and can be seen from here is not installed once more."""
@@ -247,7 +270,9 @@ class Tree:
                 continue
             present, seen = self.look(peer.name, higher, peer.constraint)
             if present:
-                if not self.fits(peer, present.version):
+                start, _ = self.look(peer.name, place, peer.constraint)
+                passes = peer.optional and start and start.version == present.version
+                if not (passes or self.fits(peer, present.version)):
                     return False, seen
                 why |= seen
                 continue
@@ -270,7 +295,24 @@ class Tree:
         for need in directory.owner.requirements:
             if need.name == name and (need.kind == Kind.PEER or not self.fits(need, version)):
                 return False, why
-        return True, why
+        fits, more = self.suits_others(name, version, directory)
+        return fits, why | more
+
+    def suits_others(self, name: str, version: str, directory: Directory) -> tuple[bool, Why]:
+        """Whether nothing in a directory has a peer that this would not fit.
+
+        When those contradict each other npm can stop, and the last look over the tree tells.
+        """
+        together, fits, why = -1, True, NO_REASON
+        for other in sorted(directory.askers.get(name, ())):
+            copy = directory.copies[other]
+            for peer in self.peers(other, copy.version):
+                if peer.name == name:
+                    together &= self.universe.mask(name, peer.constraint)
+                    fits = fits and self.fits(peer, version)
+                    same = frozenset({Test(other, f"{SAME}{copy.version}", fits=True)})
+                    why |= same if other in self.chosen else copy.why
+        return fits or not together, why
 
     def gives_way(self, name: str, present: Copy, version: str) -> bool:
         """An older copy that npm chose itself is replaced when everyone who uses it agrees."""

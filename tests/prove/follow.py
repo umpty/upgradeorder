@@ -130,7 +130,12 @@ class Follower:
         for change in step["changes"]:
             self.counts["changes"] += 1
             rest = [other for other in step["changes"] if other != change]
-            holds = [one for one in step["holds"] if one["package"] != change["package"]]
+            own = json.dumps(self.world.files[name])
+            holds = [
+                one
+                for one in step["holds"]
+                if one["package"] != change["package"] and f'"{one["package"]}"' in own
+            ]
             asked = step | {"holds": holds, "versions": self.world.wished}
             if change["kind"] == "platform":
                 asked["runtime"] = change["from"]

@@ -2,6 +2,7 @@ import json
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import override
 
 import pytest
@@ -214,7 +215,7 @@ def test_a_repository_that_was_not_read_is_named(
     (work.top / "broken" / "composer.json").write_text("{")
     code, _, error = fetch(work, registry, option)
     assert code == 3
-    assert "broken/composer.json: is not JSON" in error
+    assert f"{Path('broken', 'composer.json')}: is not JSON" in error
 
 
 def test_the_plan_tells_how_to_know_more(work: Work, registry: Registry) -> None:

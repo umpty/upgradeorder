@@ -355,3 +355,18 @@ def test_a_fitting_copy_goes_beside_an_optional_peer(frame: Work) -> None:
     needs = {**CORE, "chart": "^2.0.0", "site": "^1.0.0"}
     frame.npm("@acme/shop", {"dependencies": needs})
     assert steps(plan(frame))["@acme/shop"]["bringsAlong"] == ["frame 18.3.0"]
+
+
+def test_what_comes_later_goes_around_what_is_there(frame: Work) -> None:
+    """Form brings frame 18, but icons at the top only goes with 19. With hooks nothing suits."""
+    meta = {"peerDependenciesMeta": {"frame": {"optional": True}}}
+    frame.npm_package("icons", {"2.0.0": {"peerDependencies": {"frame": "^19.0.0"}, **meta}})
+    frame.npm_package("hooks", {"1.0.0": {"peerDependencies": CORE, **meta}})
+    frame.npm_package("form", {"1.0.0": {"dependencies": {"frame": "^18.0.0"}}})
+    needs = {"icons": "^2.0.0", "form": "*"}
+    frame.npm("@acme/ui", {"dependencies": needs})
+    assert plan(frame)["notAffected"][0]["repository"] == "@acme/ui"
+    frame.npm("@acme/ui", {"dependencies": {**needs, "hooks": "*"}})
+    unsure = plan(frame)["notCertain"][0]
+    assert unsure["repository"] == "@acme/ui"
+    assert "asks for frame ^19.0.0 and could end up next to 18.3.0" in unsure["doubts"][0]

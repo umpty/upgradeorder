@@ -53,12 +53,14 @@ def resolve_nested(universe: Universe, question: Question) -> Installed | Stuck:
     leaves_out = {universe.rules.runtime}
     asked = {need.name for need in question.requirements} | leaves_out
     settled = set(asked)
+    trees: list[Tree] = []
 
     def review(chosen: dict[str, str]) -> list[Rule]:
         if unasked := chosen.keys() - reached(universe, chosen, asked):
             return [only_when_asked(universe, name, unasked) for name in sorted(unasked)]
         tree = Tree(universe, question.released, chosen)
         tree.build(chosen.keys() - leaves_out)
+        trees[:] = [tree]
         refused = refusals(tree, guess=question.guess)
         mentioned = {universe.names[index] for rule in refused for index, _ in rule.terms}
         new = mentioned - settled
@@ -71,8 +73,7 @@ def resolve_nested(universe: Universe, question: Question) -> Installed | Stuck:
         settled.update(asked)
         chosen = search(universe, question, first_rules(universe, question) + more, review)
         if not isinstance(chosen, Stuck):
-            tree = Tree(universe, question.released, chosen)
-            return installed_nested(tree, question, chosen.keys() - leaves_out)
+            return installed_nested(trees[0], question, chosen.keys() - leaves_out)
         answer = chosen
     return answer
 
@@ -124,7 +125,7 @@ def picks(universe: Universe, question: Question) -> dict[str, str]:
 
 def installed_nested(tree: Tree, question: Question, names: set[str]) -> Installed:
     universe, chosen = tree.universe, tree.chosen
-    below = tree.build(names)
+    below = tree.findings
     taken = picks(universe, question)
     for name in names:
         release = universe.entries[name].releases.get(chosen[name])
