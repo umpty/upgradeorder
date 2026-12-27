@@ -1,7 +1,7 @@
 """Versions and ranges of npm, by the documentation of node-semver."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import cache, total_ordering
 
@@ -9,6 +9,7 @@ from upgradeorder.rules.base import RuleError, check_length
 
 LARGEST = 9007199254740991
 PARTS = 3
+NEWEST = ".99.99"
 
 IDENTIFIERS = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
 FULL = re.compile(
@@ -200,15 +201,68 @@ def partial_comparators(operator: str, numbers: list[int], low: Version) -> list
     return [at_least(low), below(after)]
 
 
-def next_release(version: Version) -> str:
-    """The number of a release that adds support for something and breaks nothing."""
-    major, minor, patch = version.numbers
-    if version.prerelease:
-        return f"{major}.{minor}.{patch}"
-    if major:
-        return f"{major}.{minor + 1}.0"
-    return f"0.{minor}.{patch + 1}"
+class NpmRules:
+    ecosystem = "npm"
+    runtime = "node"
+    runtimes = tuple(f"{major}{NEWEST}" for major in range(10, 27))
+    pins: tuple[str, ...] = ()
+    nested = True
 
+    def readable(self, version: str) -> bool:
+        try:
+            parse_version(version)
+        except RuleError:
+            return False
+        return True
 
-def widened(old: str, new: str) -> str:
-    return f"{old} || {new}"
+    def is_constraint(self, text: str) -> bool:
+        try:
+            parse_constraint(text)
+        except RuleError:
+            return False
+        return True
+
+    def ordered(self, versions: Iterable[str]) -> list[str]:
+        return sorted(filter(self.readable, versions), key=parse_version)
+
+    def stability(self, version: str) -> int:
+        return 0 if parse_version(version).prerelease else 1
+
+    def stability_flag(self, constraint: str) -> int | None:  # noqa: ARG002 (the range decides)
+        return None
+
+    def allows(self, constraint: str, version: str) -> bool:
+        return parse_constraint(constraint).allows(parse_version(version))
+
+    def overlaps(self, first: str, second: str) -> bool:
+        raise NotImplementedError(f"npm has no packages that stand in: {first}, {second}")
+
+    def is_later(self, constraint: str, version: str) -> bool:
+        parsed = parse_constraint(constraint)
+        anchors = [one.anchor for group in parsed.groups for one in group if one.anchor]
+        points = [point for point in anchors if parsed.allows(point)]
+        return all(parse_version(version) > point for point in points)
+
+    def next_release(self, version: str) -> str:
+        parsed = parse_version(version)
+        major, minor, patch = parsed.numbers
+        if parsed.prerelease:
+            return f"{major}.{minor}.{patch}"
+        if major:
+            return f"{major}.{minor + 1}.0"
+        return f"0.{minor}.{patch + 1}"
+
+    def widened(self, old: str, new: str) -> str:
+        return f"{old} || {new}"
+
+    def from_version(self, version: str) -> str:
+        return f"^{self.label(version)}"
+
+    def raised(self, old: str, version: str, *, pinned: bool) -> str:
+        return version if pinned else self.widened(old, self.from_version(version))
+
+    def label(self, runtime: str) -> str:
+        return runtime.removesuffix(NEWEST)
+
+    def runtime_wish(self, constraint: str) -> str:
+        return constraint

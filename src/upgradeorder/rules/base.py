@@ -21,6 +21,7 @@ class Rules(Protocol):
     runtime: str
     runtimes: tuple[str, ...]
     pins: tuple[str, ...]
+    nested: bool
 
     def readable(self, version: str) -> bool:
         """Tells whether the package manager accepts this as a version."""
@@ -42,6 +43,9 @@ class Rules(Protocol):
 
     def overlaps(self, first: str, second: str) -> bool:
         """Tells whether some version is allowed by both constraints."""
+
+    def is_later(self, constraint: str, version: str) -> bool:
+        """Tells whether a version comes after everything that a constraint starts from."""
 
     def next_release(self, version: str) -> str:
         """The number of a release that adds support for something and breaks nothing."""

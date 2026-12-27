@@ -3,7 +3,8 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from upgradeorder.model import Requirement
+from upgradeorder.model import BESIDE, Kind, Requirement
+from upgradeorder.nested import Findings, Inspector, pick, refusals
 from upgradeorder.solver import ABSENT, Fact, Rule, Solver, TooHardError
 from upgradeorder.universe import UNKNOWN, Universe
 
@@ -30,6 +31,9 @@ class Question:
 class Installed:
     versions: dict[str, str]
     guessed: tuple[str, ...]
+    held: tuple[tuple[str, str, str], ...] = ()
+    doubts: tuple[str, ...] = ()
+    below: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -39,11 +43,84 @@ class Stuck:
 
 
 def resolve(universe: Universe, question: Question) -> Installed | Stuck:
+    universe.ensure(requirement.name for requirement in question.requirements)
+    if universe.rules.nested:
+        return resolve_nested(universe, question)
+    return resolve_flat(universe, question)
+
+
+def resolve_nested(universe: Universe, question: Question) -> Installed | Stuck:
+    """First with the versions that npm takes by itself, and then with any other."""
+    inspector = Inspector(universe, question.released)
+    leaves_out = {question.name, universe.rules.runtime}
+    answer: Installed | Stuck = Stuck(())
+    for more in (own_picks(universe, question), []):
+        rules = first_rules(universe, question) + more
+        while True:
+            chosen = search(universe, question, rules)
+            if isinstance(chosen, Stuck):
+                answer = chosen
+                break
+            names = chosen.keys() - leaves_out
+            refused = refusals(inspector, chosen, names, guess=question.guess)
+            if not refused:
+                return installed_nested(inspector, question, chosen, names)
+            rules += refused
+    return answer
+
+
+def own_picks(universe: Universe, question: Question) -> list[Rule]:
+    rules = []
+    for name, version in picks(universe, question).items():
+        entry = universe.entries[name]
+        others = (entry.present | ABSENT) & ~entry.bit(version)
+        rules.append(Rule(((entry.index, others),), Fact(ROOT, "", name, version)))
+    return rules
+
+
+def picks(universe: Universe, question: Question) -> dict[str, str]:
+    """The version of every direct dependency that npm takes by itself."""
+    found = {}
+    for need in question.requirements:
+        taken = pick(universe, need, question.released)
+        if taken and need.name != universe.rules.runtime and need.constraint != BESIDE:
+            found[need.name] = taken
+    return found
+
+
+def installed_nested(
+    inspector: Inspector, question: Question, chosen: dict[str, str], names: set[str]
+) -> Installed:
+    universe = inspector.universe
+    below = Findings()
+    for name in names:
+        if chosen[name] != UNKNOWN:
+            below.add(inspector.inspect(name, chosen[name], chosen))
+    taken = picks(universe, question)
+    for name in names:
+        release = universe.entries[name].releases.get(chosen[name])
+        for need in release.requirements if release else ():
+            if need.kind == Kind.PEER and need.name in names and need.name not in taken:
+                taken[need.name] = pick(universe, need, question.released) or chosen[need.name]
+    unknown = {name for name, version in chosen.items() if version == UNKNOWN} | below.unknown
+    return Installed(
+        chosen,
+        tuple(sorted(unknown)),
+        held=tuple(
+            (name, chosen[name], other)
+            for name, other in sorted(taken.items())
+            if name in chosen and other != chosen[name]
+        ),
+        doubts=tuple(dict.fromkeys(below.doubtful)),
+        below=tuple(sorted(below.versions)),
+    )
+
+
+def resolve_flat(universe: Universe, question: Question) -> Installed | Stuck:
     """A stand-in for another package only counts when something asks for it by name.
 
     Composer looks at packages that are asked for, and never adds one because it would fit.
     """
-    universe.ensure(requirement.name for requirement in question.requirements)
     rules = first_rules(universe, question)
     while True:
         chosen = search(universe, question, rules)
@@ -59,7 +136,11 @@ def resolve(universe: Universe, question: Question) -> Installed | Stuck:
 def search(universe: Universe, question: Question, rules: list[Rule]) -> dict[str, str] | Stuck:
     own = universe.entries[question.name]
     solver = Solver(
-        lambda index, place: [] if index == own.index else universe.expand(index, place)
+        lambda index, place: (
+            []
+            if index == own.index and not universe.rules.nested
+            else universe.expand(index, place)
+        )
     )
     for name, entry in universe.entries.items():
         runtime = name == universe.rules.runtime
@@ -109,7 +190,11 @@ def start(universe: Universe, question: Question, name: str) -> int:
 def first_rules(universe: Universe, question: Question) -> list[Rule]:
     rules = []
     for name, entry in universe.entries.items():
-        if entry.planned and name not in question.released and name != question.name:
+        if (
+            entry.planned
+            and name not in question.released
+            and (name != question.name or universe.rules.nested)
+        ):
             fact = Fact(name, entry.planned, name, "not released")
             rules.append(Rule(((entry.index, entry.bit(entry.planned)),), fact))
     for name, constraint in question.targets.items():
@@ -119,12 +204,14 @@ def first_rules(universe: Universe, question: Question) -> list[Rule]:
             rules.append(Rule(((entry.index, refused),), Fact(ROOT, "", name, constraint)))
     for place, requirement in enumerate(question.requirements):
         fact = Fact(ROOT, "", requirement.name, requirement.constraint, own=place)
-        extra = above(universe, requirement) if place in question.raised else 0
+        extra = above(universe, requirement) if place in question.raised else None
         if rule := universe.needs({}, requirement, fact, extra):
             rules.append(rule)
     own = universe.entries[question.name]
     if own.planned is None:
         raise AssertionError(f"{question.name} is not a repository")
+    if universe.rules.nested:
+        return rules
     itself = own.bit(own.planned)
     fact = Fact(ROOT, "", question.name, "itself")
     rules.append(Rule(((own.index, (own.present | ABSENT) & ~itself),), fact))
@@ -136,7 +223,17 @@ def above(universe: Universe, requirement: Requirement) -> int:
     """The versions that are newer than everything the requirement allows."""
     allowed = universe.mask(requirement.name, requirement.constraint)
     entry = universe.entries[requirement.name]
-    return entry.present & ~((1 << allowed.bit_length()) - 1)
+    best = max(entry.stabilities, default=0)
+    finished = sum(
+        1 << place for place, stability in enumerate(entry.stabilities, 1) if stability == best
+    )
+    if allowed:
+        return finished & ~((1 << allowed.bit_length()) - 1)
+    return sum(
+        1 << place
+        for place, version in enumerate(entry.versions, 1)
+        if finished >> place & 1 and universe.is_later(requirement.constraint, version)
+    )
 
 
 def find_unasked(universe: Universe, question: Question, chosen: dict[str, str]) -> tuple[str, ...]:

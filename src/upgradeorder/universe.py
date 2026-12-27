@@ -1,10 +1,10 @@
 """All known versions of all packages of one package manager, as rules for the solver."""
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from upgradeorder.model import Package, Release, Requirement
+from upgradeorder.model import BESIDE, Kind, Package, Release, Requirement
 from upgradeorder.rules.base import RuleError, Rules
 from upgradeorder.solver import ABSENT, Fact, Rule
 
@@ -20,9 +20,12 @@ class Entry:
     releases: dict[str, Release]
     known: bool
     planned: str | None
+    latest: str | None = None
     stabilities: list[int] = field(default_factory=list)
     shared: dict[tuple[str, object], int] = field(default_factory=dict)
     asked: set[str] | None = None
+    deprecated: int | None = None
+    alike: dict[tuple[Requirement, ...], int] = field(default_factory=dict)
 
     @property
     def present(self) -> int:
@@ -39,8 +42,11 @@ class Universe:
         packages: Iterable[Package],
         planned: dict[str, Release],
         pins: Iterable[str] = (),
+        *,
+        uses_runtime: bool = True,
     ) -> None:
         self.rules = rules
+        self.uses_runtime = uses_runtime
         self.entries: dict[str, Entry] = {}
         self.names: list[str] = []
         self.masks: dict[tuple[str, str], int] = {}
@@ -72,7 +78,12 @@ class Universe:
         if not package.known:
             versions.append(UNKNOWN)
         entry = Entry(
-            len(self.names), versions, releases, package.known, planned.version if planned else None
+            len(self.names),
+            versions,
+            releases,
+            package.known,
+            planned.version if planned else None,
+            package.latest,
         )
         entry.stabilities = [
             self.rules.stability(version) if version != UNKNOWN else 0 for version in versions
@@ -148,6 +159,8 @@ class Universe:
         """The versions of a package that a constraint allows."""
         key = (name, constraint)
         if key not in self.masks:
+            if constraint == BESIDE:
+                return self.planned_bit(name)
             entry = self.entries[name]
             allowed = 0
             try:
@@ -160,18 +173,51 @@ class Universe:
             self.masks[key] = allowed
         return self.masks[key]
 
-    def stand_in_masks(self, name: str, constraint: str | None) -> dict[int, int]:
+    def planned_bit(self, name: str) -> int:
+        entry = self.entries[name]
+        return entry.bit(entry.planned) if entry.planned else 0
+
+    def deprecated(self, name: str) -> int:
+        entry = self.entries[name]
+        if entry.deprecated is None:
+            entry.deprecated = sum(
+                entry.bit(version) for version, one in entry.releases.items() if one.deprecated
+            )
+        return entry.deprecated
+
+    def same_needs(self, name: str, version: str) -> int:
+        """All versions of a package that ask for the same in every way."""
+        entry = self.entries[name]
+        if version == entry.planned:
+            return entry.bit(version)
+        if not entry.alike:
+            for place, one in enumerate(entry.versions, 1):
+                if one != entry.planned and (release := entry.releases.get(one)):
+                    needs = release.requirements
+                    entry.alike[needs] = entry.alike.get(needs, 0) | 1 << place
+        return entry.alike[entry.releases[version].requirements]
+
+    def stand_in_masks(
+        self, name: str, constraint: str | None, *, later: bool = False
+    ) -> dict[int, int]:
         """The versions of other packages that replace or provide a package."""
         found = {}
         for other, pairs in self.stand_ins.get(name, {}).items():
             entry = self.entries[other]
             allowed = 0
             for version, offered in pairs:
-                if constraint is None or self.overlap(offered, constraint):
+                if (
+                    constraint is None
+                    or self.overlap(offered, constraint)
+                    or (later and self.is_later(constraint, offered))
+                ):
                     allowed |= entry.bit(version)
             if allowed:
                 found[entry.index] = allowed
         return found
+
+    def is_later(self, constraint: str, offered: str) -> bool:
+        return self.rules.readable(offered) and self.rules.is_later(constraint, offered)
 
     def overlap(self, first: str, second: str) -> bool:
         try:
@@ -179,12 +225,29 @@ class Universe:
         except RuleError:
             return False
 
+    def offer(self, name: str, versions: Mapping[str, str]) -> str | None:
+        """The version of a package that another one among these stands in for."""
+        for other, pairs in self.stand_ins.get(name, {}).items():
+            for version, offered in pairs:
+                if versions.get(other) == version:
+                    return offered
+        return None
+
     def needs(
-        self, terms: dict[int, int], requirement: Requirement, fact: Fact, extra: int = 0
+        self,
+        terms: dict[int, int],
+        requirement: Requirement,
+        fact: Fact,
+        extra: int | None = None,
     ) -> Rule | None:
-        """The rule that the packages in terms ask for a version of another package."""
+        """The rule that the packages in terms ask for a version of another package.
+
+        With extra versions the requirement can still change, so a later stand-in will do.
+        """
+        if requirement.name == self.rules.runtime and not self.uses_runtime:
+            return None
         entry = self.entries[requirement.name]
-        allowed = self.mask(requirement.name, requirement.constraint) | extra
+        allowed = self.mask(requirement.name, requirement.constraint) | (extra or 0)
         everything = entry.present | ABSENT
         refused = everything & ~allowed
         if requirement.optional:
@@ -194,9 +257,10 @@ class Universe:
         combined = dict(terms)
         combined[entry.index] = combined.get(entry.index, everything) & refused
         if not requirement.optional:
-            for other, versions in self.stand_in_masks(
-                requirement.name, requirement.constraint
-            ).items():
+            stand_ins = self.stand_in_masks(
+                requirement.name, requirement.constraint, later=extra is not None
+            )
+            for other, versions in stand_ins.items():
                 left = (self.entries[self.names[other]].present | ABSENT) & ~versions
                 combined[other] = combined.get(other, -1) & left
         if not all(combined.values()):
@@ -218,6 +282,8 @@ class Universe:
         if not entry.shared:
             self.group_versions(entry)
         for requirement in release.requirements:
+            if self.rules.nested and requirement.kind == Kind.NEEDS:
+                continue
             versions = self.sharing(entry, place, ("needs", requirement))
             fact = Fact(
                 name, self.describe(entry, versions), requirement.name, requirement.constraint

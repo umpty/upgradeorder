@@ -2,11 +2,12 @@
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path, PurePosixPath
 
 from upgradeorder import git
 from upgradeorder.model import Kind, Manifest, Problem, Release, Repository
-from upgradeorder.read import composer
+from upgradeorder.read import composer, npm
 from upgradeorder.read.values import ReadError, read_file
 from upgradeorder.rules import RULES
 from upgradeorder.rules.base import Rules
@@ -23,9 +24,13 @@ class Reader:
     file: str
     parse: Callable[[bytes], Manifest]
     prefixed_tags: bool
+    members: Callable[[bytes], list[str]] = lambda _: []
 
 
-READERS = (Reader(composer.ECOSYSTEM, composer.FILE, composer.parse, prefixed_tags=False),)
+READERS = (
+    Reader(composer.ECOSYSTEM, composer.FILE, composer.parse, prefixed_tags=False),
+    Reader(npm.ECOSYSTEM, npm.FILE, npm.parse, prefixed_tags=True, members=npm.workspaces),
+)
 
 
 @dataclass
@@ -46,6 +51,10 @@ def scan(paths: Iterable[Path], readers: tuple[Reader, ...] = READERS) -> Scan:
             if resolved in seen:
                 continue
             seen.add(resolved)
+            for member in members(directory, readers, result.problems):
+                if member.resolve() not in seen:
+                    seen.add(member.resolve())
+                    read_directory(member, readers, result)
             if len(seen) > MOST_REPOSITORIES:
                 what = f"has more than {MOST_REPOSITORIES} repositories, the rest was not read"
                 result.problems.append(Problem(str(path), what))
@@ -79,6 +88,40 @@ def directories(
         return
     for child in below:
         yield from directories(child, readers, problems, depth + 1)
+
+
+def members(directory: Path, readers: tuple[Reader, ...], problems: list[Problem]) -> list[Path]:
+    """The packages that a repository says it has below its root."""
+    found: dict[Path, None] = {}
+    for reader in readers:
+        try:
+            patterns = reader.members(read_file(directory / reader.file))
+        except ReadError:
+            continue
+        for pattern in patterns:
+            if pattern.startswith("!"):
+                for left_out in below(directory, pattern[1:]):
+                    found.pop(left_out, None)
+                continue
+            if PurePosixPath(pattern).is_absolute() or ".." in PurePosixPath(pattern).parts:
+                problems.append(Problem(str(directory), f"has a member outside it: {pattern}"))
+                continue
+            for path in below(directory, pattern):
+                if (path / reader.file).is_file():
+                    found[path] = None
+    return list(found)
+
+
+def below(directory: Path, pattern: str) -> list[Path]:
+    paths = islice(directory.glob(pattern.strip("/") or "."), MOST_REPOSITORIES)
+    return sorted(
+        path
+        for path in paths
+        if not SKIPPED & set(path.relative_to(directory).parts)
+        and path != directory
+        and path.is_dir()
+        and path.resolve().is_relative_to(directory.resolve())
+    )
 
 
 def may_enter(path: Path) -> bool:
@@ -118,7 +161,11 @@ def repository(
             released, latest = releases(root, directory, manifest, reader, notes)
             if not released and git.is_shallow(root):
                 notes.append("this is a shallow clone, which can be without its tags")
-            notes += others(root, directory, reader)
+            read = {
+                PurePosixPath(one.relative_to(directory))
+                for one in members(directory, (reader,), [])
+            }
+            notes += others(root, directory, reader, read)
         except (git.GitError, UnicodeDecodeError) as error:
             problems.append(Problem(str(directory), f"git cannot read it: {error}"))
     version = manifest.release.version
@@ -225,12 +272,16 @@ def tagged_version(tag: str, name: str, rules: Rules, prefixed: bool) -> str | N
     return None
 
 
-def others(root: Path, directory: Path, reader: Reader) -> list[str]:
+def others(root: Path, directory: Path, reader: Reader, read: set[PurePosixPath]) -> list[str]:
     """Names the files of the same kind that are in the clone and are not read."""
     if directory.resolve() != root:
         return []
     found = [path for path in git.paths(root) if path.endswith(f"/{reader.file}")]
-    found = [path for path in found if not SKIPPED & set(PurePosixPath(path).parts)]
+    found = [
+        path
+        for path in found
+        if not SKIPPED & set(PurePosixPath(path).parts) and PurePosixPath(path).parent not in read
+    ]
     if not found:
         return []
     return [f"{len(found)} more {reader.file} in it, such as {found[0]}, were not read"]

@@ -21,6 +21,7 @@ class Fact:
     needs: str
     constraint: str
     own: int | None = None
+    through: str = ""
 
 
 @dataclass(eq=False)

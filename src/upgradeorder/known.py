@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,7 +42,7 @@ def now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def packed(package: Package) -> list[object]:
+def packed(package: Package) -> dict[str, object]:
     """Versions that ask for the same are written together, to keep the file small."""
     groups: dict[str, tuple[list[str], dict[str, object]]] = {}
     for version, release in package.releases.items():
@@ -55,25 +55,31 @@ def packed(package: Package) -> list[object]:
         for part in ("replaces", "provides", "conflicts"):
             if links := getattr(release, part):
                 content[part] = dict(links)
+        if release.deprecated:
+            content["deprecated"] = True
         key = json.dumps(content)
         groups.setdefault(key, ([], content))[0].append(version)
-    return [{"versions": versions, **content} for versions, content in groups.values()]
+    releases = [{"versions": versions, **content} for versions, content in groups.values()]
+    return {"latest": package.latest, "releases": releases}
 
 
-def unpacked(name: str, groups: Iterable[object]) -> Package:
+def unpacked(name: str, values: Mapping[str, object]) -> Package:
     releases = {}
-    for group in groups:
+    for group in items(values, "releases"):
         if not isinstance(group, dict):
             raise ReadError("holds something else than versions")
-        links = [
+        replaces, provides, conflicts = (
             tuple(texts(group, part).items()) for part in ("replaces", "provides", "conflicts")
-        ]
+        )
         requirements = tuple(map(requirement, items(group, "requires")))
         for version in items(group, "versions"):
             if not isinstance(version, str):
                 raise ReadError("holds a version that is not text")
-            releases[version] = Release(version, requirements, *links)
-    return Package(name, releases)
+            old = group.get("deprecated") is True
+            releases[version] = Release(
+                version, requirements, replaces, provides, conflicts, deprecated=old
+            )
+    return Package(name, releases, latest=text(values, "latest"))
 
 
 def requirement(fields: object) -> Requirement:
@@ -121,7 +127,7 @@ def load(file: Path) -> Known:
     for ecosystem in table(values, "packages"):
         packages = table(table(values, "packages"), ecosystem)
         known.packages[ecosystem] = {
-            name: unpacked(name, items(packages, name)) for name in packages
+            name: unpacked(name, table(packages, name)) for name in packages
         }
     for ecosystem in table(values, "missing"):
         known.missing[ecosystem] = texts(table(values, "missing"), ecosystem)

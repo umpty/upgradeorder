@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 
 from upgradeorder.attempt import Edit, Goal, Impossible, Possible, Subject, attempt
-from upgradeorder.model import Kind, Package, Release, Repository, Requirement, Wish
+from upgradeorder.model import BESIDE, Kind, Package, Release, Repository, Requirement, Wish
 from upgradeorder.resolve import NOT_ASKED, Installed, Stuck, resolve
 from upgradeorder.rules.base import Rules
 from upgradeorder.scan import published
@@ -42,6 +42,8 @@ class Move:
     guessed: tuple[str, ...] = ()
     doubts: tuple[str, ...] = ()
     together: tuple[str, ...] = ()
+    held: tuple[tuple[str, str, str], ...] = ()
+    beside: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,7 @@ class Planner:
             )
             for name, one in self.repositories.items()
         }
+        self.doubts = self.leave_out_strangers()
         self.universe = Universe(
             rules,
             [*(one for one in packages if one.name not in self.repositories), *self.own_packages()],
@@ -109,12 +112,38 @@ class Planner:
                 for requirement in asked
                 if requirement.kind == Kind.PLATFORM and rules.readable(requirement.constraint)
             },
+            uses_runtime=not rules.nested or fnmatchcase(rules.runtime, wish.pattern),
         )
         for asked in self.requirements.values():
             self.universe.ensure(requirement.name for requirement in asked)
         self.plan = Plan(rules.ecosystem, wish)
         self.goal = self.find_goal()
         self.released: frozenset[str] = frozenset()
+        self.linked = frozenset(
+            one.name
+            for asked in self.requirements.values()
+            for one in asked
+            if one.constraint == BESIDE
+        )
+
+    def leave_out_strangers(self) -> dict[str, tuple[str, ...]]:
+        """A package from a directory beside it is only known when that directory was read."""
+        doubts = {}
+        for name, asked in self.requirements.items():
+            strangers = {
+                one.name
+                for one in asked
+                if one.constraint == BESIDE and one.name not in self.repositories
+            }
+            self.requirements[name] = tuple(one for one in asked if one.name not in strangers)
+            doubts[name] = (
+                *self.repositories[name].manifest.doubts,
+                *(
+                    f"it takes {one} from a directory that was not read"
+                    for one in sorted(strangers)
+                ),
+            )
+        return doubts
 
     def key(self, repository: Repository) -> str:
         return repository.manifest.name or f"({repository.path})"
@@ -176,7 +205,7 @@ class Planner:
             else:
                 self.plan.unaffected.append(self.repositories[name])
         self.assume(waiting)
-        certain = {name for name in waiting if not self.repositories[name].manifest.doubts}
+        certain = {name for name in waiting if not self.doubts[name]}
         while True:
             alone = self.next_wave(waiting, certain)
             rest = [name for name in waiting if name in certain and name not in alone]
@@ -260,7 +289,9 @@ class Planner:
         group = list(names)
         asked: dict[str, tuple[Requirement, ...]] = {}
         while group:
-            released = self.released | {name for name in group if self.is_released(name)}
+            released = self.released | {
+                name for name in group if self.is_released(name) or name in self.linked
+            }
             found = {}
             for name in group:
                 result = self.try_one(name, released, guess=guess)
@@ -331,10 +362,11 @@ class Planner:
             else:
                 moves.append(move)
         released = {self.key(move.repository) for move in moves if move.release}
+        released |= self.linked & alone.keys()
         for group in groups:
             for name, result in group.items():
                 self.set_release(name, result.requirements)
-            together = {name for name in group if self.is_released(name)}
+            together = {name for name in group if self.is_released(name) or name in self.linked}
             released |= together
             for name, result in group.items():
                 move = self.move(name, result, released=self.released | together)
@@ -391,7 +423,19 @@ class Planner:
             lowered=self.lowered(before, versions),
             itself=self.numbers[name] if itself else None,
             guessed=result.installed.guessed if unsure else (),
-            doubts=repository.manifest.doubts,
+            doubts=(*self.doubts[name], *result.installed.doubts),
+            held=result.installed.held,
+            beside=self.outside_wish(result.installed),
+        )
+
+    def outside_wish(self, installed: Installed) -> tuple[str, ...]:
+        """Copies of the wished packages in another version, for the use of one package."""
+        return tuple(
+            f"{name} {version}"
+            for name, version in installed.below
+            if name in self.goal.targets
+            and version != installed.versions.get(name)
+            and not self.rules.allows(self.goal.targets[name], version)
         )
 
     def asked(self, name: str, version: str) -> tuple[Requirement, ...]:
@@ -508,13 +552,14 @@ class Planner:
         unasked = [fact.needs for fact in result.facts if fact.constraint == NOT_ASKED]
         if unasked:
             return f"{unasked[0]} would fit in place of another package, and nothing asks for it"
-        if self.repositories[name].manifest.lowest_stability == 0:
+        accepts_all = self.repositories[name].manifest.lowest_stability == 0
+        if accepts_all and self.rules.ecosystem == "composer":
             return "it accepts branches (minimum-stability dev), and only releases are looked at"
         return None
 
     def not_known(self, name: str, doubt: str) -> Move:
         repository = self.repositories[name]
-        doubts = (*repository.manifest.doubts, doubt)
+        doubts = (*self.doubts[name], doubt)
         return Move(repository, (), None, False, {}, (), None, None, (), None, (), doubts)
 
     def works_without_tools(self, name: str) -> bool:

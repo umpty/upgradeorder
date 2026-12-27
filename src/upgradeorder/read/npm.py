@@ -1,0 +1,108 @@
+"""Reads package.json, and nothing that it points at."""
+
+import re
+from collections.abc import Mapping
+
+from upgradeorder.model import BESIDE, Kind, Manifest, Release, Requirement
+from upgradeorder.read.values import ReadError, items, parse_json, table, text, texts
+from upgradeorder.rules.npm import NpmRules
+
+FILE = "package.json"
+ECOSYSTEM = "npm"
+RULES = NpmRules()
+ALIAS = re.compile(r"npm:((?:@[^/@\s]+/)?[^/@\s]+)(?:@(.+))?")
+NOT_RELEASED = re.compile(r"(?:workspace|file|link|portal):.*")
+OVERRIDES = ("overrides", "resolutions")
+
+
+def is_range(constraint: str) -> bool:
+    return RULES.is_constraint(constraint) or constraint == "latest"
+
+
+def needs(values: Mapping[str, object], part: str) -> dict[str, str]:
+    """An optional dependency is written twice by the registry, and may be missing."""
+    left_out = texts(values, "optionalDependencies") if part == "dependencies" else {}
+    return {name: one for name, one in texts(values, part).items() if name not in left_out}
+
+
+def requirements(values: Mapping[str, object]) -> list[Requirement]:
+    """What a published version asks of the ones who install it."""
+    found = [Requirement(name, one) for name, one in needs(values, "dependencies").items()]
+    optional = {
+        name
+        for name, meta in table(values, "peerDependenciesMeta").items()
+        if isinstance(meta, dict) and meta.get("optional") is True
+    }
+    found += [
+        Requirement(name, one, Kind.PEER, optional=name in optional)
+        for name, one in texts(values, "peerDependencies").items()
+    ]
+    engines = values.get("engines")
+    if isinstance(engines, dict) and isinstance(node := engines.get("node"), str):
+        found.append(Requirement("node", node, Kind.ENGINE))
+    return [real_name(one) for one in found]
+
+
+def real_name(one: Requirement) -> Requirement:
+    """A package under another name is still that package, and does not stand in the way."""
+    if alias := ALIAS.fullmatch(one.constraint):
+        return Requirement(alias[1], alias[2] or "*", one.kind, one.optional, condition=one.name)
+    if one.constraint == "latest":
+        return Requirement(one.name, "*", one.kind, one.optional)
+    return one
+
+
+def release(values: Mapping[str, object], version: str) -> Release:
+    asked = tuple(
+        one for one in requirements(values) if one.kind != Kind.ENGINE or is_range(one.constraint)
+    )
+    return Release(version, asked, deprecated=bool(values.get("deprecated")))
+
+
+def parse(content: bytes) -> Manifest:
+    values = parse_json(content)
+    asked = requirements(values)
+    asked += [
+        real_name(Requirement(name, one, Kind.DEVELOPMENT))
+        for name, one in texts(values, "devDependencies").items()
+    ]
+    asked += [
+        real_name(Requirement(name, one))
+        for name, one in texts(values, "optionalDependencies").items()
+    ]
+    kept: list[Requirement] = []
+    doubts: list[str] = []
+    for one in asked:
+        if one.condition:
+            doubts.append(f"it uses {one.name} under the name {one.condition}")
+        elif NOT_RELEASED.fullmatch(one.constraint):
+            kept.append(Requirement(one.name, BESIDE, one.kind))
+        elif is_range(one.constraint):
+            kept.append(one)
+        elif one.kind != Kind.ENGINE:
+            doubts.append(f"it takes {one.name} from {one.constraint}, which is not a version")
+    if any(values.get(part) for part in OVERRIDES) or table(values, "pnpm").get("overrides"):
+        doubts.append("it overrides versions of dependencies, and that is not looked at")
+    return Manifest(
+        file=FILE,
+        ecosystem=ECOSYSTEM,
+        name=text(values, "name") or None,
+        release=Release(text(values, "version") or "", tuple(kept)),
+        lowest_stability=0,
+        doubts=tuple(doubts),
+    )
+
+
+def workspaces(content: bytes) -> list[str]:
+    """The patterns of directories with more packages in the same repository."""
+    values = parse_json(content)
+    found = values.get("workspaces")
+    if isinstance(found, dict):
+        found = found.get("packages")
+    if found is None:
+        return []
+    listed = items({"workspaces": found}, "workspaces")
+    patterns = [one for one in listed if isinstance(one, str)]
+    if len(patterns) != len(listed):
+        raise ReadError("has a value in workspaces that is not text")
+    return patterns

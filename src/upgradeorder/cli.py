@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import NoReturn, override
 
 from upgradeorder.clean import clean
-from upgradeorder.fetch import NO_RELEASES, NOT_THERE, choose_names, collect
+from upgradeorder.fetch import NO_RELEASES, NOT_THERE, Names, choose_names, collect
 from upgradeorder.known import Known, default_file, load, now, save
 from upgradeorder.model import Repository, Wish
 from upgradeorder.plan import Options, Plan, Planner, WishError
 from upgradeorder.read.values import ReadError
+from upgradeorder.registry.npm import NpmRegistry
 from upgradeorder.registry.packagist import Packagist
 from upgradeorder.registry.web import Web, WebError, is_safe
 from upgradeorder.report import Answer, document
@@ -29,6 +30,12 @@ CODES = (
     "exit codes: 0 every repository has a certain answer, 1 failed, 2 wrong usage, "
     "3 something was not read or is not certain"
 )
+
+
+REGISTRIES: dict[str, type[Packagist | NpmRegistry]] = {
+    "composer": Packagist,
+    "npm": NpmRegistry,
+}
 
 
 class StopError(Exception):
@@ -97,12 +104,13 @@ def arguments() -> argparse.ArgumentParser:
     )
     fetch.add_argument("--dry-run", action="store_true", help="only list the names")
     fetch.add_argument("--yes", action="store_true", help="do not ask before the names are sent")
-    fetch.add_argument(
-        "--composer-registry",
-        default=Packagist.address,
-        metavar="address",
-        help="where Composer packages are looked up",
-    )
+    for ecosystem, registry in REGISTRIES.items():
+        fetch.add_argument(
+            f"--{ecosystem}-registry",
+            default=registry.address,
+            metavar="address",
+            help=f"where {ecosystem} packages are looked up, instead of {registry.address}",
+        )
     plan = command("plan", "Tell what can go now, what waits for what, and what is in the way.")
     plan.add_argument(
         "--to",
@@ -130,44 +138,60 @@ def read(options: argparse.Namespace) -> Scan:
 
 def run_fetch(options: argparse.Namespace) -> int:
     file = options.data or default_file(os.environ)
-    address = options.composer_registry.rstrip("/")
-    if not is_safe(address):
-        raise StopError(f"{address} does not start with https://", WRONG_USAGE)
     found = read(options)
-    registry = Packagist(Web(), address)
-    names = choose_names(found.repositories, registry, options.include, options.exclude)
-    lines = [f"{len(names.asked)} names for {address}"]
-    lines += [f"  {clean(name)}" for name in names.asked]
-    if names.kept:
-        lines.append(f"{len(names.kept)} names are not sent")
-        lines += [f"  {clean(name)}: {why}" for name, why in names.kept.items()]
-    print_lines(lines)
+    registries = [
+        registry(Web(), given(options, ecosystem))
+        for ecosystem, registry in REGISTRIES.items()
+        if any(one.manifest.ecosystem == ecosystem for one in found.repositories)
+    ]
+    names = {
+        registry.ecosystem: choose_names(
+            found.repositories, registry, options.include, options.exclude
+        )
+        for registry in registries
+    }
+    for registry in registries:
+        print_lines(name_lines(names[registry.ecosystem], registry.address))
     sys.stdout.flush()
-    if options.dry_run or not names.asked:
+    if options.dry_run or not any(one.asked for one in names.values()):
         return DONE
     if not options.yes and not agreed():
         raise StopError("nothing was sent. Use --yes to go on without a question", WRONG_USAGE)
     known = Known(now())
-    rules = RULES[registry.ecosystem]
-    collected = collect(found.repositories, registry, rules, names, progress)
-    known.packages[registry.ecosystem] = collected.packages
-    known.missing[registry.ecosystem] = collected.missing | names.kept
-    failed = collected.missing
-    broken = {why for why in failed.values() if why not in {NOT_THERE, NO_RELEASES}}
-    if broken and not collected.packages:
-        raise StopError(f"{address}: {min(broken)}. Nothing was changed in {file}")
+    broken = False
+    for registry in registries:
+        ecosystem = registry.ecosystem
+        rules = RULES[ecosystem]
+        collected = collect(found.repositories, registry, rules, names[ecosystem], progress)
+        failures = set(collected.missing.values()) - {NOT_THERE, NO_RELEASES}
+        if failures and not collected.packages:
+            raise StopError(f"{registry.address}: {min(failures)}. {file} is as it was")
+        broken = broken or bool(failures)
+        known.packages[ecosystem] = collected.packages
+        known.missing[ecosystem] = collected.missing | names[ecosystem].kept
+        print_lines(
+            f"  no data about {clean(name)}: {clean(why)}"
+            for name, why in sorted(collected.missing.items())
+        )
     save(known, file)
     count = sum(map(len, known.packages.values()))
-    print_lines(
-        [
-            f"{count} packages in {clean(str(file))}",
-            *(
-                f"  no data about {clean(name)}: {clean(why)}"
-                for name, why in sorted(failed.items())
-            ),
-        ]
-    )
+    print_lines([f"{count} packages in {clean(str(file))}"])
     return NOT_CERTAIN if broken or found.problems else DONE
+
+
+def given(options: argparse.Namespace, ecosystem: str) -> str:
+    address: str = getattr(options, f"{ecosystem}_registry").rstrip("/")
+    if not is_safe(address):
+        raise StopError(f"{address} does not start with https://", WRONG_USAGE)
+    return address
+
+
+def name_lines(names: Names, address: str) -> Iterator[str]:
+    yield f"{len(names.asked)} names for {address}"
+    yield from (f"  {clean(name)}" for name in names.asked)
+    if names.kept:
+        yield f"{len(names.kept)} names are not sent"
+        yield from (f"  {clean(name)}: {why}" for name, why in names.kept.items())
 
 
 def agreed() -> bool:

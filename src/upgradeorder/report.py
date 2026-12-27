@@ -93,6 +93,11 @@ def move_document(move: Move) -> dict[str, object]:
         "lowered": [
             {"package": clean(name), "from": old, "to": new} for name, old, new in move.lowered
         ],
+        "holds": [
+            {"package": clean(name), "at": version, "insteadOf": taken}
+            for name, version, taken in move.held
+        ],
+        "bringsAlong": cleaned(move.beside),
         "rootVersion": move.itself,
         "versions": {clean(name): version for name, version in sorted(move.versions.items())},
         "noDataAbout": cleaned(move.guessed),

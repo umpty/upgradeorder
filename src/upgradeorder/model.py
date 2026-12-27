@@ -4,12 +4,15 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
+BESIDE = "beside:"
+
 
 class Kind(StrEnum):
     NEEDS = "require"
     DEVELOPMENT = "development"
     PEER = "peer"
     PLATFORM = "platform"
+    ENGINE = "engine"
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,7 @@ class Release:
     replaces: tuple[tuple[str, str], ...] = ()
     provides: tuple[tuple[str, str], ...] = ()
     conflicts: tuple[tuple[str, str], ...] = ()
+    deprecated: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,7 @@ class Package:
     name: str
     releases: dict[str, Release] = field(default_factory=dict)
     known: bool = True
+    latest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,3 +88,12 @@ class Problem:
 
     where: str
     what: str
+
+
+def newest(package: Package, fitting: list[str]) -> str | None:
+    """The version that npm takes from the ones that fit, which are in order."""
+    good = [version for version in fitting if not package.releases[version].deprecated]
+    if package.latest in good:
+        return package.latest
+    best = good or fitting
+    return best[-1] if best else None

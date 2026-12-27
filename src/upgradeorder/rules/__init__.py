@@ -2,5 +2,6 @@
 
 from upgradeorder.rules.base import Rules
 from upgradeorder.rules.composer import ComposerRules
+from upgradeorder.rules.npm import NpmRules
 
-RULES: dict[str, Rules] = {rules.ecosystem: rules for rules in (ComposerRules(),)}
+RULES: dict[str, Rules] = {rules.ecosystem: rules for rules in (ComposerRules(), NpmRules())}

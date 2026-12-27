@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Protocol
 
-from upgradeorder.model import Package, Repository, Requirement
+from upgradeorder.model import Kind, Package, Repository, Requirement, newest
 from upgradeorder.registry.web import WebError
 from upgradeorder.rules.base import RuleError, Rules
 
@@ -71,48 +71,52 @@ def choose_names(
     return names
 
 
+@dataclass(frozen=True)
+class Question:
+    """A requirement, and whether every version for it matters or only the one that npm takes."""
+
+    need: Requirement
+    all_versions: bool
+
+
 @dataclass
 class Collector:
     """Follows requirements, and only those of versions that something can ask for."""
 
     registry: Registry
     rules: Rules
-    local: frozenset[str]
-    kept: frozenset[str]
+    left_out: frozenset[str]
     tell: Callable[[int, int], None] = lambda _done, _waiting: None
     packages: dict[str, Package] = field(default_factory=dict)
     missing: dict[str, str] = field(default_factory=dict)
     order: dict[str, list[str]] = field(default_factory=dict)
     lowest: dict[str, int] = field(default_factory=dict)
-    early: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    seen: set[Requirement] = field(default_factory=set)
+    taken: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    early: dict[str, set[Question]] = field(default_factory=lambda: defaultdict(set))
+    seen: set[Question] = field(default_factory=set)
 
     def collect(self, needs: Iterable[Requirement]) -> None:
-        waiting = self.follow(needs)
+        waiting = self.follow(Question(need, all_versions=True) for need in needs)
         with ThreadPoolExecutor(AT_ONCE) as pool:
             while waiting:
                 batch = sorted(waiting)
                 if len(self.packages) + len(batch) > MOST_PACKAGES:
                     raise WebError(f"this needs more than {MOST_PACKAGES} packages")
-                further: list[Requirement] = []
+                further: list[Question] = []
                 answers = pool.map(self.ask, batch)
                 for done, (name, answer) in enumerate(zip(batch, answers, strict=True), 1):
                     self.tell(len(self.packages) + len(self.missing), len(batch) - done)
-                    if isinstance(answer, str):
-                        self.missing[name] = answer
-                        continue
-                    self.order[name] = self.rules.ordered(answer.releases)
-                    if not self.order[name]:
-                        self.missing[name] = NO_RELEASES
-                        continue
-                    self.packages[name] = answer
-                    self.lowest[name] = len(self.order[name])
-                    for constraint in self.early.pop(name, ()):
-                        further += self.lower(name, constraint)
+                    if self.take_in(name, answer):
+                        for question in self.early.pop(name, ()):
+                            further += self.further(question)
                 waiting = self.follow(further)
         for name, package in self.packages.items():
-            kept = self.order[name][self.lowest[name] :]
-            package.releases = {version: package.releases[version] for version in kept}
+            kept = {*self.order[name][self.lowest[name] :], *self.taken[name]}
+            package.releases = {
+                version: package.releases[version]
+                for version in self.order[name]
+                if version in kept
+            }
 
     def ask(self, name: str) -> Package | str:
         try:
@@ -120,23 +124,50 @@ class Collector:
         except WebError as error:
             return str(error)
 
-    def follow(self, needs: Iterable[Requirement]) -> set[str]:
+    def take_in(self, name: str, answer: Package | str) -> bool:
+        if isinstance(answer, str):
+            self.missing[name] = answer
+            return False
+        order = self.rules.ordered(answer.releases)
+        if not order:
+            self.missing[name] = NO_RELEASES
+            return False
+        self.packages[name] = answer
+        self.order[name] = order
+        self.lowest[name] = len(order)
+        return True
+
+    def follow(self, questions: Iterable[Question]) -> set[str]:
         """The names that have to be asked for these requirements."""
         found = set()
-        waiting = list(needs)
+        waiting = list(questions)
         while waiting:
-            need = waiting.pop()
-            if need in self.seen or need.name in self.local | self.kept:
+            question = waiting.pop()
+            name = question.need.name
+            if question in self.seen or name in self.left_out:
                 continue
-            self.seen.add(need)
-            if need.name in self.packages:
-                waiting += self.lower(need.name, need.constraint)
-            elif need.name not in self.missing and self.registry.is_askable(need.name):
-                self.early[need.name].add(need.constraint)
-                found.add(need.name)
+            self.seen.add(question)
+            if name in self.packages:
+                waiting += self.further(question)
+            elif name not in self.missing and self.registry.is_askable(name):
+                self.early[name].add(question)
+                found.add(name)
         return found
 
-    def lower(self, name: str, constraint: str) -> list[Requirement]:
+    def further(self, question: Question) -> list[Question]:
+        name, constraint = question.need.name, question.need.constraint
+        if question.all_versions:
+            return self.lower(name, constraint)
+        order = self.order[name]
+        fitting = [version for version in order if self.allows(constraint, version)]
+        version = newest(self.packages[name], fitting)
+        if version is None or version in self.taken[name]:
+            return []
+        self.taken[name].add(version)
+        needs = self.packages[name].releases[version].requirements
+        return [Question(need, all_versions=False) for need in needs]
+
+    def lower(self, name: str, constraint: str) -> list[Question]:
         """The requirements of versions that were too old to matter until now."""
         order = self.order[name]
         place = next(
@@ -147,7 +178,11 @@ class Collector:
             return []
         self.lowest[name] = place
         releases = self.packages[name].releases
-        return [need for version in order[place:before] for need in releases[version].requirements]
+        return [
+            Question(need, all_versions=not self.rules.nested or need.kind == Kind.PEER)
+            for version in order[place:before]
+            for need in releases[version].requirements
+        ]
 
     def allows(self, constraint: str, version: str) -> bool:
         try:
@@ -180,8 +215,7 @@ def collect(
     collector = Collector(
         registry,
         rules,
-        frozenset(name for name in local if name),
-        frozenset(names.kept),
+        frozenset(name for name in local if name) | frozenset(names.kept),
         tell,
     )
     collector.collect(own_needs(repositories, ecosystem))

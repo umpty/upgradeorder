@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -46,18 +46,19 @@ class World(Protocol):
     files: dict[str, Json]
     published: Published
     runtimes: list[str]
+    wished: dict[str, str]
 
     def write(self) -> list[str]:
         """Writes everything and returns the options for the plan."""
 
-    def refusal(self, name: str, values: Json, released: Published, step: Json) -> str | None:
+    def refusal(self, name: str, values: Json, released: Published, step: Json, /) -> str | None:
         """What the package manager says when it does not install this repository."""
 
     def edited(self, values: Json, changes: list[Json]) -> Json:
         """The file of a repository after the changes of the plan."""
 
-    def loosened(self, values: Json) -> Json:
-        """The file of a repository after every change that it could make by itself."""
+    def possible(self, name: str, released: Published, /) -> Iterator[Json]:
+        """The files that a repository could have after changes that it can make by itself."""
 
 
 def make_plan(directory: Path, options: list[str]) -> Json:
@@ -121,18 +122,21 @@ class Follower:
         for change in step["changes"]:
             self.counts["changes"] += 1
             rest = [other for other in step["changes"] if other != change]
-            if not self.world.refusal(name, self.after(step, rest), available, step):
+            holds = [one for one in step["holds"] if one["package"] != change["package"]]
+            asked = step | {"holds": holds, "versions": self.world.wished}
+            if change["kind"] == "platform":
+                asked["runtime"] = change["from"]
+            if not self.world.refusal(name, self.after(step, rest), available, asked):
                 self.wrong.append(f"{name} did not need {change}")
 
     def can_go(self, step: Json, released: Published) -> bool:
         """Tries every version of the language with every change that is possible."""
         name = step["repository"]
-        values = self.world.loosened(self.world.files[name])
+        asked = {"rootVersion": None, "versions": step.get("versions", self.world.wished)}
         return any(
-            not self.world.refusal(
-                name, values, released, {"rootVersion": None, **step, "runtime": runtime}
-            )
+            not self.world.refusal(name, values, released, asked | {"runtime": runtime})
             for runtime in self.world.runtimes
+            for values in self.world.possible(name, released)
         )
 
 

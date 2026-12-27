@@ -120,14 +120,7 @@ def attempt(
         if isinstance(smaller, Installed):
             raised -= {place}
             result = smaller
-    needed = {
-        place: universe.rules.raised(
-            asked[place].constraint,
-            result.versions[asked[place].name],
-            pinned=asked[place].kind == Kind.PLATFORM,
-        )
-        for place in raised
-    }
+    needed = {place: raised_constraint(universe, asked[place], result.versions) for place in raised}
     final = applied(asked, needed)
     if needed:
         confirmed = resolve(universe, subject.question(final, released, guess=guess))
@@ -142,6 +135,19 @@ def attempt(
         final,
         result,
     )
+
+
+def raised_constraint(universe: Universe, need: Requirement, versions: Mapping[str, str]) -> str:
+    """The constraint that lets the found version in, or that of the package that replaces it."""
+    rules = universe.rules
+    if need.name in versions:
+        return rules.raised(need.constraint, versions[need.name], pinned=need.kind == Kind.PLATFORM)
+    offered = universe.offer(need.name, versions)
+    if offered is None:
+        raise AssertionError(f"nothing was found for {need.name}")
+    if rules.readable(offered):
+        offered = rules.from_version(offered)
+    return rules.widened(need.constraint, offered)
 
 
 def applied(

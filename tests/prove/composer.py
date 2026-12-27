@@ -3,6 +3,7 @@
 import json
 import random
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 from tests.prove.follow import Json, Published, copied, git, main, quiet
@@ -101,10 +102,10 @@ def write(directory: Path, values: Json) -> None:
 
 
 class ComposerWorld:
-    runtimes = PHPS
-
     def __init__(self, seed: int, directory: Path) -> None:
         rng = random.Random(seed)  # noqa: S311 (repeatable, not secret)
+        self.runtimes = PHPS
+        self.wished = dict.fromkeys(FRAME, WISH)
         self.directory = directory
         self.packages = externals(rng)
         self.files: dict[str, Json] = {}
@@ -200,19 +201,19 @@ class ComposerWorld:
             new[part][change["package"]] = change["to"]
         return new
 
-    def loosened(self, values: Json) -> Json:
-        new = copied(values)
+    def possible(self, name: str, _released: Published) -> Iterator[Json]:
+        new = copied(self.files[name])
         for part in ("require", "require-dev"):
-            for name, constraint in new.get(part, {}).items():
-                if name in FRAME:
-                    new[part][name] = f"{constraint} || {WISH}"
-                elif name in OTHERS and "1" in constraint:
-                    new[part][name] = f"{constraint} || >=2.0"
-                elif name in LOCALS:
-                    new[part][name] = f"{constraint} || >=1.2"
-                elif name == "php":
-                    new[part][name] = "*"
-        return new
+            for other, constraint in new.get(part, {}).items():
+                if other in FRAME:
+                    new[part][other] = f"{constraint} || {WISH}"
+                elif other in OTHERS and "1" in constraint:
+                    new[part][other] = f"{constraint} || >=2.0"
+                elif other in LOCALS:
+                    new[part][other] = f"{constraint} || >=1.2"
+                elif other == "php":
+                    new[part][other] = "*"
+        yield new
 
 
 if __name__ == "__main__":

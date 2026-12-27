@@ -76,6 +76,10 @@ def work(move: Move, plan: Plan) -> Iterator[str]:
         yield f"uses {listed(f'{name} {move.versions[name]}' for name in move.uses)}"
     if move.runtime and move.runtime != move.runtime_today:
         yield f"runs on {LANGUAGES[plan.ecosystem]} {move.runtime} or newer"
+    for name, version, taken in move.held:
+        yield f"needs {clean(name)} {version}, npm takes {taken} by itself"
+    if move.beside:
+        yield f"brings {listed(move.beside)} along, for one package only"
     for name, old, new in move.lowered:
         yield f"takes {clean(name)} down from {old} to {new}"
     if (

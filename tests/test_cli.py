@@ -68,15 +68,13 @@ def test_a_directory_without_repositories_fails(work: Work) -> None:
 
 def test_data_that_cannot_be_read_fails(work: Work) -> None:
     work.composer("acme/log", {}, "1.0.0")
+    package = '{"format": 1, "packages": {"composer": {"a/b": {"releases": %s}}}}'
     for content, message in (
         ("{", "is not JSON"),
         ('{"format": 99}', "was not made by this version"),
-        ('{"format": 1, "packages": {"composer": {"a/b": [1]}}}', "something else than versions"),
-        ('{"format": 1, "packages": {"composer": {"a/b": [{"versions": [1]}]}}}', "not text"),
-        (
-            '{"format": 1, "packages": {"composer": {"a/b": [{"requires": [["c"]]}]}}}',
-            "not complete",
-        ),
+        (package % "[1]", "something else than versions"),
+        (package % '[{"versions": [1]}]', "not text"),
+        (package % '[{"requires": [["c"]]}]', "not complete"),
     ):
         work.data.write_text(content)
         result = work.run("plan", work.top, "--data", work.data, "--to", "a/*:^1.0")

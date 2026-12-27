@@ -250,3 +250,12 @@ def test_refuses_a_wish_that_fits_nothing(work: Work, wish: str, message: str) -
     result = work.plan(to=wish)
     assert result.returncode == 2
     assert message in result.stderr
+
+
+def test_a_package_that_is_replaced_by_another_one_can_be_the_way_out(work: Work) -> None:
+    work.frame()
+    work.package("other/cache", {"1.0.0": {"require": CORE}})
+    work.package("other/all", {"1.0.0": {}, "3.0.0": {"replace": {"other/cache": "self.version"}}})
+    work.composer("acme/shop", {**CORE, "other/cache": "^1.0", "other/all": "*"})
+    changes = steps(work.answer())["acme/shop"]["changes"]
+    assert ("other/cache", "^1.0 || ^3.0") in [(one["package"], one["to"]) for one in changes]

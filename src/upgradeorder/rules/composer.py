@@ -291,6 +291,7 @@ class ComposerRules:
     ecosystem = "composer"
     runtime = "php"
     runtimes = tuple(f"{minor}{NEWEST_PATCH}" for minor in PHP_MINORS)
+    nested = False
     pins = tuple(f"{minor}.0" for minor in PHP_MINORS)
 
     def readable(self, version: str) -> bool:
@@ -324,6 +325,11 @@ class ComposerRules:
             all(constraint.allows(point) for constraint in both)
             for point in (*endpoints(first), *endpoints(second))
         )
+
+    def is_later(self, constraint: str, version: str) -> bool:
+        parsed = parse_constraint(constraint)
+        points = [point for point in endpoints(constraint) if parsed.allows(point)]
+        return all(parse_version(version) > point for point in points)
 
     def next_release(self, version: str) -> str:
         parsed = parse_version(version)
