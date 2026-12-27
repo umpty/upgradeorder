@@ -202,9 +202,8 @@ class PythonWorld:
         return [str(self.directory / "work"), "--data", str(data), "--to", f"frame*:{WISH}"]
 
     def refusal(self, name: str, values: Json, released: Published, step: Json) -> str | None:
-        runtime = next(
-            (one for one in PYTHONS if one.startswith(f"{step['runtime']}.")), step["runtime"]
-        )
+        wanted = step["runtime"] or PYTHONS[-1]
+        runtime = next((one for one in PYTHONS if one.startswith(f"{wanted}.")), wanted)
         packages: Published = {}
         for source in (self.packages, self.published, released):
             for package, versions in source.items():
