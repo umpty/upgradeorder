@@ -606,7 +606,7 @@ class Planner:
         """The part of a proof that a person needs.
 
         First what the newest versions say against the wish, otherwise where two of them
-        contradict each other, and only then everything.
+        contradict each other, then what npm stops at below them, and only then everything.
         """
         latest: dict[str, int] = {}
         for fact in facts:
@@ -626,7 +626,8 @@ class Planner:
         ]
         against = [fact for fact in now if self.is_against(fact)]
         clashing = [fact for fact in now if any(self.clash(fact, other) for other in now)]
-        return tuple(against or clashing or now)
+        deeper = [fact for fact in now if fact.through]
+        return tuple(against or clashing or deeper or now)
 
     def clash(self, first: Fact, second: Fact) -> bool:
         if first.needs != second.needs or {first.relation, second.relation} != {Relation.NEEDS}:

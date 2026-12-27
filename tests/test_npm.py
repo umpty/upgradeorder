@@ -271,3 +271,26 @@ def test_a_copy_that_was_lifted_decides_where_the_next_one_goes(frame: Work) -> 
     needs = {"dependencies": {**CORE, "a": "^1.0.0", "b": "^1.0.0"}}
     frame.npm("@acme/shop", needs)
     assert list(steps(plan(frame))) == ["@acme/shop"]
+
+
+def test_peers_are_worked_out_without_what_is_at_the_top(frame: Work) -> None:
+    """chart 1.0.0 is there and fits icons, but for form npm starts with the newest chart."""
+    frame.npm_package("icons", {"1.0.0": {}, "2.0.0": {"peerDependencies": {"chart": "^1.0.0"}}})
+    new = {"peerDependencies": {"icons": "^1.0.0"}}
+    frame.npm_package("chart", {"1.0.0": {}, "1.2.0": new})
+    frame.npm_package("form", {"1.0.0": {"dependencies": {"icons": "~2.0.0"}}})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "chart": "1.0.0", "form": "^1.0.0"}})
+    held = plan(frame)["heldBack"][0]
+    assert [(one["package"], one["other"], one["through"]) for one in held["reasons"]] == [
+        ("chart", "icons", ["form"])
+    ]
+
+
+def test_an_optional_peer_does_not_stop_a_set(frame: Work) -> None:
+    optional = {"peerDependenciesMeta": {"icons": {"optional": True}}}
+    chart = {"peerDependencies": {"icons": "^1.0.0"}, **optional}
+    frame.npm_package("icons", {"1.0.0": {}, "2.0.0": {"peerDependencies": {"chart": "^1.0.0"}}})
+    frame.npm_package("chart", {"1.0.0": {}, "1.2.0": chart})
+    frame.npm_package("form", {"1.0.0": {"dependencies": {"icons": "~1.0.0", "chart": "*"}}})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "form": "^1.0.0"}})
+    assert list(steps(plan(frame))) == ["@acme/shop"]

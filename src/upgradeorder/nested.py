@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from heapq import heappop, heappush
 
 from upgradeorder.model import Kind, Release, Requirement
+from upgradeorder.peers import PeerSet
 from upgradeorder.solver import ABSENT, Fact, Relation, Rule
 from upgradeorder.universe import UNKNOWN, Universe
 
@@ -285,6 +286,23 @@ class Tree:
             self.note(node, not_known(need.name), why)
         elif not need.condition:
             own.copies[need.name] = Copy(taken, why, [need])
+            if need.kind == Kind.NEEDS and (fact := self.conflict_of_peers(node, need)):
+                self.note(node, fact, why)
+
+    def conflict_of_peers(self, node: Node, need: Requirement) -> Fact | None:
+        def take(one: Requirement) -> str | None:
+            taken = pick(self.universe, one, self.released)
+            return None if taken == UNKNOWN else taken
+
+        def is_in_the_way(peer: Requirement) -> bool:
+            present, _ = self.look(peer.name, node.place, peer.constraint)
+            return present is not None and not self.fits(peer, present.version)
+
+        def releases(name: str, version: str) -> Release | None:
+            return self.universe.entries[name].releases.get(version)
+
+        peers = PeerSet(node.name, node.release, releases, take, self.fits, is_in_the_way)
+        return peers.conflict(need)
 
     def join_peers(self, node: Node, own: Directory) -> None:
         """Everything in one directory has to agree about the peers."""
