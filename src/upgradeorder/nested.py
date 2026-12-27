@@ -353,7 +353,8 @@ class Tree:
         name, present = peer.name, own.copies.get(peer.name)
         taken = pick(self.universe, peer, self.released)
         if taken in {None, UNKNOWN} or not self.universe.rules.is_constraint(peer.constraint):
-            self.take(node, own, (asker, own.copies[asker].version), peer, why)
+            if not peer.optional:
+                self.take(node, own, (asker, own.copies[asker].version), peer, why)
             return []
         direct = [one for one in node.release.requirements if one.name == name]
         beside = [
