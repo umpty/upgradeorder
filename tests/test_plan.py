@@ -271,3 +271,13 @@ def test_a_package_can_stand_in_when_a_version_that_is_not_installed_names_it(wo
     assert work.waves() == [["acme/log"]]
     work.package("other/help", {"1.0.0": {}, "2.0.0": {}})
     assert work.waves() == []
+
+
+def test_nothing_is_found_beyond_what_the_repository_allows_itself(work: Work) -> None:
+    """Mail 1.0 names the package that could stand in, but mail 1.0 is not looked at."""
+    work.frame()
+    work.package("other/pdf", {"2.1.0": {"replace": {"other/mail": "self.version"}}})
+    work.package("other/mail", {"1.0.0": {"require": {"other/pdf": "2.*"}}})
+    work.package("other/auth", {"2.0.0": {}, "2.1.0": {"require": {"other/mail": "^1.0"}}})
+    work.composer("acme/log", {**CORE, "other/auth": "^2.0", "other/mail": "^2.1"}, "1.0.0")
+    assert work.waves() == []

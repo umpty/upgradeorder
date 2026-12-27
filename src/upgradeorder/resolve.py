@@ -290,7 +290,9 @@ def loaded(universe: Universe, question: Question) -> dict[str, int]:
     """The versions that Composer looks at: what the repository allows, and what any of those asks.
 
     So a package can stand in for another one because a version that is not installed mentions it.
+    What the repository asks for itself is only looked at in the versions that it allows.
     """
+    own = {need.name for need in question.requirements}
     found: dict[str, int] = {}
     waiting = []
     for place, need in enumerate(question.requirements):
@@ -308,6 +310,7 @@ def loaded(universe: Universe, question: Question) -> dict[str, int]:
             waiting += [
                 (need.name, universe.mask(need.name, need.constraint))
                 for need in (release.requirements if release else ())
+                if need.name not in own
             ]
     return found
 
