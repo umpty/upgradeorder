@@ -136,7 +136,9 @@ class Follower:
         """Tells whether a repository without the wish installs as it is."""
         asked: Json = {"rootVersion": None, "versions": {}}
         said = [
-            self.world.refusal(name, self.world.files[name], {}, asked | {"runtime": runtime})
+            self.world.refusal(
+                name, self.world.files[name], self.released, asked | {"runtime": runtime}
+            )
             for runtime in self.world.runtimes
         ]
         return any(one is None or one.startswith(BROKEN) for one in said)
