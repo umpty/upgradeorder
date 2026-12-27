@@ -22,12 +22,14 @@ class Findings:
     doubtful: list[str] = field(default_factory=list)
     unknown: set[str] = field(default_factory=set)
     shared: set[str] = field(default_factory=set)
+    top: set[str] = field(default_factory=set)
     versions: set[tuple[str, str]] = field(default_factory=set)
 
     def add(self, other: Findings) -> None:
         self.impossible += other.impossible
         self.doubtful += other.doubtful
         self.unknown |= other.unknown
+        self.top |= other.top
         self.versions |= other.versions
 
 
@@ -57,11 +59,18 @@ def pick(universe: Universe, need: Requirement, released: frozenset[str]) -> str
 
 
 class Inspector:
-    """Looks below the packages of one repository, with the releases that exist by then."""
+    """Looks below the packages of one repository, with the releases that exist by then.
 
-    def __init__(self, universe: Universe, released: frozenset[str]) -> None:
+    npm puts a package as close to the top as it can. So every package is looked at twice: next to
+    the package that asks for it, and at the top. When only the first works it is a matter of luck.
+    """
+
+    def __init__(
+        self, universe: Universe, released: frozenset[str], top: Mapping[str, str]
+    ) -> None:
         self.universe = universe
         self.released = released
+        self.top = top
         self.seen: dict[tuple[str, str, tuple[tuple[str, str], ...]], Findings] = {}
 
     def inspect(self, name: str, version: str, around: Mapping[str, str]) -> Findings:
@@ -82,7 +91,26 @@ class Inspector:
         self.join_peers(below, findings)
         for other, taken in below.own.items():
             findings.add(self.inspect(other, taken, shared | below.own))
+            self.inspect_at_top(other, taken, findings)
         return findings
+
+    def inspect_at_top(self, name: str, version: str, findings: Findings) -> None:
+        entry = self.universe.entries[name]
+        needs = [one for one in entry.releases[version].requirements if one.kind == Kind.PEER]
+        if not needs or self.top.get(name, version) != version:
+            return
+        findings.top |= {name, *(need.name for need in needs)}
+        if not all(self.fits(need, self.top[need.name]) for need in needs if need.name in self.top):
+            return
+        other = self.inspect(name, version, self.top)
+        findings.top |= other.top
+        findings.unknown |= other.unknown
+        findings.doubtful += other.doubtful
+        findings.doubtful += [
+            f"{fact.through or name} at the top would bring {fact.package} {fact.versions}, "
+            f"which asks for {fact.needs} {fact.constraint}"
+            for fact in other.impossible
+        ]
 
     def take(
         self, name: str, version: str, need: Requirement, below: Below, findings: Findings
@@ -145,31 +173,33 @@ class Inspector:
         return allowed != 0
 
 
-def refusals(
-    inspector: Inspector, chosen: Mapping[str, str], names: set[str], *, guess: bool
-) -> list[Rule]:
+def refusals(inspector: Inspector, names: set[str], *, guess: bool) -> list[Rule]:
     """The combinations of versions that npm cannot install below one of them."""
-    universe = inspector.universe
+    chosen = inspector.top
     rules = []
     for name in sorted(names & chosen.keys()):
-        version = chosen[name]
-        if version == UNKNOWN:
+        if chosen[name] == UNKNOWN:
             continue
-        findings = inspector.inspect(name, version, chosen)
-        if not findings.impossible and (guess or not (findings.doubtful or findings.unknown)):
-            continue
-        entry = universe.entries[name]
-        terms = {entry.index: universe.same_needs(name, version)}
-        for peer in findings.shared:
-            other = universe.entries[peer]
-            if peer != name:
-                terms[other.index] = other.bit(chosen[peer]) if peer in chosen else ABSENT
-        fact = Fact(name, version, "", "")
+        findings = inspector.inspect(name, chosen[name], chosen)
         if findings.impossible:
-            fact = findings.impossible[0]
-        elif findings.unknown:
-            fact = Fact(name, version, min(findings.unknown), "no data")
-        elif findings.doubtful:
-            fact = Fact(name, version, "", findings.doubtful[0])
-        rules.append(Rule(tuple(sorted(terms.items())), fact))
+            rules.append(refusal(inspector, name, findings.shared, findings.impossible[0]))
+        elif not guess and findings.unknown:
+            fact = Fact(name, chosen[name], min(findings.unknown), "no data")
+            rules.append(refusal(inspector, name, findings.shared | findings.top, fact))
+        elif not guess and findings.doubtful:
+            fact = Fact(name, chosen[name], "", findings.doubtful[0])
+            rules.append(refusal(inspector, name, findings.shared | findings.top, fact))
     return rules
+
+
+def refusal(inspector: Inspector, name: str, others: set[str], fact: Fact) -> Rule:
+    universe, chosen = inspector.universe, inspector.top
+    entry = universe.entries[name]
+    terms = {
+        universe.entries[one].index: universe.entries[one].bit(chosen[one])
+        if one in chosen
+        else ABSENT
+        for one in others
+    }
+    terms[entry.index] = universe.same_needs(name, chosen[name])
+    return Rule(tuple(sorted(terms.items())), fact)

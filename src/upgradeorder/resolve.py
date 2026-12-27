@@ -9,6 +9,7 @@ from upgradeorder.solver import ABSENT, Fact, Rule, Solver, TooHardError
 from upgradeorder.universe import UNKNOWN, Universe
 
 ROOT = ""
+MOST_TURNS = 200
 NOT_ASKED = "asked for by nobody"
 
 
@@ -51,21 +52,23 @@ def resolve(universe: Universe, question: Question) -> Installed | Stuck:
 
 def resolve_nested(universe: Universe, question: Question) -> Installed | Stuck:
     """First with the versions that npm takes by itself, and then with any other."""
-    inspector = Inspector(universe, question.released)
     leaves_out = {question.name, universe.rules.runtime}
     answer: Installed | Stuck = Stuck(())
     for more in (own_picks(universe, question), []):
         rules = first_rules(universe, question) + more
-        while True:
+        for _ in range(MOST_TURNS):
             chosen = search(universe, question, rules)
             if isinstance(chosen, Stuck):
                 answer = chosen
                 break
+            inspector = Inspector(universe, question.released, chosen)
             names = chosen.keys() - leaves_out
-            refused = refusals(inspector, chosen, names, guess=question.guess)
+            refused = refusals(inspector, names, guess=question.guess)
             if not refused:
                 return installed_nested(inspector, question, chosen, names)
             rules += refused
+        else:
+            answer = Stuck((), too_hard=True)
     return answer
 
 

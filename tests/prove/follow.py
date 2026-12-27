@@ -96,7 +96,7 @@ class Follower:
                 self.wrong.append(f"{one['repository']} is not held back")
         for one in plan["notAffected"]:
             self.counts["not affected"] += 1
-            if not self.can_go(one, {}):
+            if not self.can_go(one | {"versions": {}}, {}):
                 self.wrong.append(f"{one['repository']} is affected")
         self.counts["not certain"] += len(plan["notCertain"])
 
