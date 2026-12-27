@@ -169,7 +169,7 @@ def test_npm_can_stay_behind_with_a_wider_range(frame: Work) -> None:
     frame.npm_package("two", {"1.0.0": needs})
     frame.npm("app", {"dependencies": {"core": "^2.0.0", "two": "^1.0.0"}})
     text = frame.plan(to="core:^3.0.0").stdout
-    assert "npm can stay on core 2.0.0 with this range, ^3.0.0 alone cannot" in text
+    assert "npm can stay on core 2.0.0 with this range, or stop there: ask for ^3.0.0" in text
 
 
 def workspace(work: Work, *members: tuple[str, str]) -> None:

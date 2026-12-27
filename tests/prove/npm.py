@@ -263,10 +263,10 @@ class NpmWorld:
         for held in step["holds"]:
             part = next((one for one in PARTS if held["package"] in asked[one]), "devDependencies")
             asked[part][held["package"]] = held["at"]
-        if said := self.install(asked):
-            return f"with its own range npm says {said}"
-        content = json.loads((self.directory / "try" / "package-lock.json").read_text())
         told = {(one["package"], one["at"]) for one in step["canStayBehind"]}
+        if said := self.install(asked):
+            return None if told else f"with its own range npm says {said}"
+        content = json.loads((self.directory / "try" / "package-lock.json").read_text())
         for name in FRAME:
             taken = content["packages"].get(f"node_modules/{name}", {}).get("version")
             is_wished = not taken or RULES.allows(WISH, taken)

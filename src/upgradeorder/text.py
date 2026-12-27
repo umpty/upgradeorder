@@ -109,7 +109,10 @@ def conditions(move: Move, plan: Plan) -> Iterator[str]:
     for name, found in move.unfinished:
         yield f"takes {clean(name)} {found}, which is not finished: no other works"
     for name, older, wanted in move.behind:
-        yield f"npm can stay on {clean(name)} {older} with this range, {clean(wanted)} alone cannot"
+        yield (
+            f"npm can stay on {clean(name)} {older} with this range, or stop there: "
+            f"ask for {clean(wanted)}"
+        )
     for name, version, taken in move.held:
         yield f"needs {clean(name)} {version}, npm takes {taken} by itself"
     if move.beside:
