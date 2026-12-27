@@ -96,7 +96,8 @@ class Follower:
                 self.wrong.append(f"{one['repository']} is not held back")
         for one in plan["notAffected"]:
             self.counts["not affected"] += 1
-            if not self.stays(one["repository"]):
+            name = one["repository"]
+            if self.stays(name, {}) and not self.stays(name, self.released):
                 self.wrong.append(f"{one['repository']} is affected")
         self.counts["not certain"] += len(plan["notCertain"])
 
@@ -129,13 +130,11 @@ class Follower:
             if not self.world.refusal(name, self.after(step, rest), available, asked):
                 self.wrong.append(f"{name} did not need {change}")
 
-    def stays(self, name: str) -> bool:
+    def stays(self, name: str, released: Published) -> bool:
         """Tells whether a repository without the wish installs as it is."""
         asked: Json = {"rootVersion": None, "versions": {}}
         said = [
-            self.world.refusal(
-                name, self.world.files[name], self.released, asked | {"runtime": runtime}
-            )
+            self.world.refusal(name, self.world.files[name], released, asked | {"runtime": runtime})
             for runtime in self.world.runtimes
         ]
         return None in said

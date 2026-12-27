@@ -232,7 +232,14 @@ class Planner:
                 break
             self.accept(alone, groups, waiting)
         self.explain(list(waiting))
+        self.plan.left_alone = tuple(name for name in self.plan.left_alone if name in self.used())
         return self.plan
+
+    def used(self) -> set[str]:
+        """The packages that matter for the answer, and not all that could have."""
+        moves = [move for wave in self.plan.waves for move in wave] + self.plan.unsure
+        found = {name for move in moves for name in move.versions}
+        return found | {one.name for asked in self.requirements.values() for one in asked}
 
     def assume(self, names: Iterable[str]) -> None:
         """Until a repository goes, its planned release is taken to allow the wish."""

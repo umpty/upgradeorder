@@ -21,7 +21,7 @@ from upgradeorder.registry.pypi import PyPI
 from upgradeorder.registry.web import Web, WebError, is_safe
 from upgradeorder.report import Answer, document
 from upgradeorder.rules import RULES
-from upgradeorder.scan import Scan, scan
+from upgradeorder.scan import READERS, Scan, scan
 from upgradeorder.text import answer_lines
 
 PROGRAM = "upgradeorder"
@@ -86,6 +86,11 @@ def arguments() -> argparse.ArgumentParser:
             help="a repository, or a directory with repositories in it",
         )
         added.add_argument(
+            "--only",
+            choices=sorted(RULES),
+            help="look at one package manager and leave the others out",
+        )
+        added.add_argument(
             "--data",
             type=Path,
             metavar="file",
@@ -130,7 +135,8 @@ def arguments() -> argparse.ArgumentParser:
 
 
 def read(options: argparse.Namespace) -> Scan:
-    found = scan(options.paths)
+    readers = [one for one in READERS if options.only in {None, one.ecosystem}]
+    found = scan(options.paths, tuple(readers))
     if not found.repositories:
         for problem in found.problems:
             sys.stderr.write(f"{PROGRAM}: {clean(problem.where)}: {clean(problem.what)}\n")
