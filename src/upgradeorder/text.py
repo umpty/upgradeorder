@@ -3,7 +3,7 @@
 from collections.abc import Iterable, Iterator
 
 from upgradeorder.clean import clean
-from upgradeorder.model import without_extra
+from upgradeorder.model import BESIDE, without_extra
 from upgradeorder.plan import Blocked, Move, Plan
 from upgradeorder.reasons import Reason, reasons
 from upgradeorder.report import Answer
@@ -133,7 +133,8 @@ def reason_line(reason: Reason) -> str:
         Relation.CONFLICTS: "does not go with",
         Relation.REPLACES: "takes the place of",
     }.get(reason.relation, "asks for")
-    other = f"{clean(reason.needs)} {clean(reason.constraint)}".strip()
+    wanted = "from its own repository" if reason.constraint == BESIDE else reason.constraint
+    other = f"{clean(reason.needs)} {clean(wanted)}".strip()
     return f"{who}{version}{newest} {says} {other}{through}"
 
 

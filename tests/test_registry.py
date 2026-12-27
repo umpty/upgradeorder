@@ -1,6 +1,8 @@
 import gzip
 import json
+import socket
 import threading
+from base64 import b64encode
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import override
@@ -179,3 +181,30 @@ def test_a_list_of_versions_of_another_kind_is_an_error(
     server.pages = {"/simple/x/": {"versions": 1}, "/x": {"versions": 1}}
     with pytest.raises(WebError, match="the answer about x"):
         registry(web, server.address).fetch("x")
+
+
+def test_a_proxy_is_asked_for_a_tunnel_and_nothing_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines: list[bytes] = []
+    with socket.create_server(("127.0.0.1", 0)) as proxy:
+
+        def answer() -> None:
+            for _ in range(3):
+                connection, _ = proxy.accept()
+                with connection:
+                    lines.append(connection.recv(4096))
+                    connection.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+
+        thread = threading.Thread(target=answer)
+        thread.start()
+        address = f"http://me:se%40cret@127.0.0.1:{proxy.getsockname()[1]}"
+        monkeypatch.setenv("https_proxy", address)
+        monkeypatch.delenv("no_proxy", raising=False)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        with Web(pause=0) as web, pytest.raises(WebError, match="cannot be reached") as failed:
+            web.get("https://registry.example.invalid/private-name")
+        thread.join()
+    assert len(lines) == 3
+    assert all(one.startswith(b"CONNECT registry.example.invalid:443 ") for one in lines)
+    assert b"Proxy-Authorization: Basic " + b64encode(b"me:se@cret") in lines[0]
+    assert b"private-name" not in b"".join(lines)
+    assert "cret" not in str(failed.value)

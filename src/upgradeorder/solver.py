@@ -85,6 +85,7 @@ class Solver:
     expand: Callable[[int, int], Iterable[Rule]]
     review: Callable[[dict[int, int]], Iterable[Rule]] = lambda _solution: ()
     limit: int = 200_000
+    reviews: int = 1_000
     domains: list[int] = field(default_factory=list)
     preferred: list[int] = field(default_factory=list)
     history: list[list[int]] = field(default_factory=list)
@@ -137,6 +138,9 @@ class Solver:
             if choice:
                 conflict = self.choose(*choice)
                 continue
+            if not self.reviews:
+                raise TooHardError
+            self.reviews -= 1
             solution = self.solution()
             broken = list(self.review(solution))
             if not broken:

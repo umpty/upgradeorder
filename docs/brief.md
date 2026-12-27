@@ -74,13 +74,14 @@ On the reference machine, an Apple M4 Max. `make bench` measures them.
 | Files of a repository | Read as data up to 16 MB, never run and never followed through a symbolic link. A file that the package manager would refuse is named as not read |
 | Clones | Read with git commands that only look objects up. Hooks, filters, signature programs, file watchers and fetching of missing objects are off, also when the clone asks for them |
 | The data file | Checked for its format. It is written beside the old one and renamed |
-| The registry | Only over https, without following it to another host, up to 128 MB for an answer. Names are sent only after a yes. Names with the owner of a repository here are taken to be private |
+| The registry | Only over https, through the proxy of the system when there is one, without following it to another host, up to 128 MB for an answer. Names are sent only after a yes. Names with the owner of a repository here are taken to be private |
 | Names and versions in the output | Control characters, invisible characters and credentials in addresses are written out or hidden |
 
 ## Choices
 
 - **A complete search.** Version constraints with ranges, conflicts and replacements cannot be answered by looking at one edge at a time. The solver learns from every dead end, so "held back" is a proof and not the end of patience. When it needs too many steps it says "not certain".
-- **Adding a release never takes a possibility away**, so letting every repository go as soon as it can gives the shortest order, and no other order has to be tried.
+- **Adding a release never takes a possibility away** for Composer and Python, so letting every repository go as soon as it can gives the shortest order, and no other order has to be tried. npm takes the newest version without searching, so there a release can get in the way of a repository that nobody changes. Those are tried again after the last wave and named.
+- **For npm the tree is built the way npm does it**: by depth and then by name, each copy as high as it can go. The combinations at the top are searched, and what is below follows from them. When a proof depends on that order, the answer is "not certain" and not "held back".
 - **Widening before moving.** The advice is always to allow the new version beside the old one. Such a release breaks nothing, so the repositories that are not ready keep working.
 - **The number of the next release is an assumption**: the next minor version, or the next patch version before 1.0. It is printed, because the plan depends on it.
 

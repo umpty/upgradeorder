@@ -80,3 +80,33 @@ def test_stops_when_the_search_is_too_long() -> None:
     names = [solver.add_variable(0b111) for _ in range(5)]
     with pytest.raises(TooHardError):
         solver.solve([Rule(((name, ABSENT),)) for name in names])
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_rules_that_only_a_review_knows_count_as_well(seed: int) -> None:
+    """Whatever comes back later, the answer is that of all rules together."""
+    rng = random.Random(seed)  # noqa: S311 (repeatable, not secret)
+    for _ in range(150):
+        sizes = [rng.randint(1, 3) for _ in range(rng.randint(2, 6))]
+        rules = random_rules(rng, sizes)
+        first = [rule for rule in rules if rng.random() < 0.4]
+
+        def review(solution: dict[int, int], rules: list[Rule] = rules) -> list[Rule]:
+            return [rule for rule in rules if not holds([rule], solution)][:2]
+
+        solver = Solver(lambda _name, _value: [], review)
+        for size in sizes:
+            solver.add_variable((1 << (size + 1)) - 1, preferred=rng.choice([-1, 0, 0b10]))
+        result = solver.solve(first)
+        if isinstance(result, Rule):
+            assert not brute_force(sizes, origins(result))
+        else:
+            assert holds(rules, result)
+
+
+def test_stops_when_nothing_passes_the_review() -> None:
+    rule = Rule(((0, 0b10),))
+    solver = Solver(lambda _name, _value: [], lambda _solution: [rule], reviews=0)
+    solver.add_variable(0b11)
+    with pytest.raises(TooHardError):
+        solver.solve([])
