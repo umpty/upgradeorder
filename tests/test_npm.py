@@ -382,3 +382,15 @@ def test_a_package_stays_where_it_sees_its_peers(frame: Work) -> None:
     frame.npm_package("form", {"1.0.0": {"dependencies": {"kit": "*"}}})
     frame.npm("@acme/shop", {"dependencies": {**CORE, "form": "*"}})
     assert list(steps(plan(frame))) == ["@acme/shop"]
+
+
+def test_a_shared_peer_is_compared_with_what_npm_took_for_the_set(frame: Work) -> None:
+    """Chart 1.0.0 at the top would do, but for table npm starts with chart 1.2.0 and frame 18."""
+    meta = {"peerDependenciesMeta": {"frame": {"optional": True}}}
+    chart = {"1.0.0": {}, "1.2.0": {"peerDependencies": CORE, **meta}}
+    frame.npm_package("chart", chart)
+    frame.npm_package("table", {"1.0.0": {"peerDependencies": {"chart": "^1.0.0"}}})
+    hooks = {"peerDependencies": {"frame": ">=18"}, "dependencies": {"table": "*"}}
+    frame.npm_package("hooks", {"1.0.0": hooks})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "chart": "~1.0.0", "hooks": "*"}})
+    assert steps(plan(frame)) == {}

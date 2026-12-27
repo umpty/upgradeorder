@@ -354,10 +354,12 @@ class Tree:
             self.note(node, not_known(need.name), why)
         elif not need.condition:
             own.copies[need.name] = Copy(taken, why, [need])
-            if need.kind == Kind.NEEDS and (fact := self.conflict_of_peers(node, need)):
-                self.note(node, fact, why)
+            if need.kind == Kind.NEEDS:
+                self.check_peers(node, need, why)
 
-    def conflict_of_peers(self, node: Node, need: Requirement) -> Fact | None:
+    def check_peers(self, node: Node, need: Requirement, why: Why) -> None:
+        """What npm finds out about the peers before it looks for a place."""
+
         def take(one: Requirement) -> str | None:
             taken = pick(self.universe, one, self.released)
             return None if taken == UNKNOWN else taken
@@ -370,7 +372,31 @@ class Tree:
             return self.universe.entries[name].releases.get(version)
 
         peers = PeerSet(node.name, node.release, releases, take, self.fits, is_in_the_way)
-        return peers.conflict(need)
+        if fact := peers.conflict(need):
+            self.note(node, fact, why)
+            return
+        for shared in node.release.requirements:
+            taken = peers.chosen.get(shared.name)
+            if shared.kind != Kind.PEER or not taken:
+                continue
+            for name, version in peers.chosen.items():
+                for peer in self.peers(name, version):
+                    if peer.name == shared.name:
+                        self.check_shared(node, (name, version), peer, taken, why)
+
+    def check_shared(
+        self, node: Node, asker: tuple[str, str], peer: Requirement, taken: str, why: Why
+    ) -> None:
+        """A peer that is shared with the parent cannot get another copy for what is below."""
+        present, seen = self.look(peer.name, node.place, peer.constraint)
+        if (
+            present
+            and present.version != taken
+            and not self.fits(peer, present.version)
+            and not self.gives_way(peer.name, present, taken)
+        ):
+            fact = Fact(*asker, peer.name, peer.constraint, through=node.name)
+            self.note(node, fact, why | seen)
 
     def join_peers(self, node: Node, own: Directory, waiting: list[str]) -> None:
         """Everything in one directory has to agree about the peers."""

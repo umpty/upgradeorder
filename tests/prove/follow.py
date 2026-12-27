@@ -15,7 +15,7 @@ from typing import Any, Protocol
 type Json = dict[str, Any]
 type Published = dict[str, dict[str, Json]]
 
-SECONDS = 600
+SECONDS = 180
 
 
 def quiet(
@@ -173,9 +173,13 @@ def main(make: Callable[[int, Path], World]) -> int:
         with tempfile.TemporaryDirectory() as directory:
             place = Path(directory).resolve()
             world = make(seed, place)
+            follower = Follower(world, counts)
             with closing(world):
-                follower = Follower(world, counts)
-                follower.follow(make_plan(place, world.write()))
+                try:
+                    follower.follow(make_plan(place, world.write()))
+                except subprocess.TimeoutExpired as error:
+                    counts["did not finish"] += 1
+                    print(f"world {seed}: {error.cmd[0]} did not finish", flush=True)
         for line in follower.wrong:
             failures += 1
             print(f"world {seed}: {line}", flush=True)
