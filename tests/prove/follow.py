@@ -1,0 +1,156 @@
+"""Follows a plan step by step and asks the real package manager whether every step is true."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Protocol
+
+type Json = dict[str, Any]
+type Published = dict[str, dict[str, Json]]
+
+
+def quiet(
+    command: list[str], directory: Path, environment: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        cwd=directory,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=os.environ | (environment or {}),
+    )
+
+
+def git(directory: Path, *arguments: str) -> None:
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    result = quiet(["git", *identity, "-c", "commit.gpgsign=false", *arguments], directory)
+    if result.returncode:
+        raise SystemExit(result.stderr)
+
+
+def copied(values: Json) -> Json:
+    new: Json = json.loads(json.dumps(values))
+    return new
+
+
+class World(Protocol):
+    """Made up repositories with a package manager that can install them."""
+
+    files: dict[str, Json]
+    published: Published
+    runtimes: list[str]
+
+    def write(self) -> list[str]:
+        """Writes everything and returns the options for the plan."""
+
+    def refusal(self, name: str, values: Json, released: Published, step: Json) -> str | None:
+        """What the package manager says when it does not install this repository."""
+
+    def edited(self, values: Json, changes: list[Json]) -> Json:
+        """The file of a repository after the changes of the plan."""
+
+    def loosened(self, values: Json) -> Json:
+        """The file of a repository after every change that it could make by itself."""
+
+
+def make_plan(directory: Path, options: list[str]) -> Json:
+    command = [sys.executable, "-m", "upgradeorder", "plan", *options, "--json"]
+    result = quiet(command, directory)
+    if result.returncode not in {0, 3}:
+        raise SystemExit(f"the plan failed: {result.stderr}")
+    plan: Json = json.loads(result.stdout)["plans"][0]
+    return plan
+
+
+class Follower:
+    def __init__(self, world: World, counts: Counter[str]) -> None:
+        self.world = world
+        self.counts = counts
+        self.wrong: list[str] = []
+        self.released: Published = {}
+        self.before: Published = {}
+
+    def follow(self, plan: Json) -> None:
+        for number, wave in enumerate(plan["waves"], 1):
+            steps = wave["repositories"]
+            fresh = {
+                one["repository"]: {one["release"]: self.after(one, one["changes"])}
+                for one in steps
+                if one["release"]
+            }
+            for one in steps:
+                self.check_step(one, number, fresh)
+            self.before = dict(self.released)
+            self.released |= fresh
+        for one in plan["heldBack"]:
+            self.counts["held back"] += 1
+            if self.can_go(one, self.released):
+                self.wrong.append(f"{one['repository']} is not held back")
+        for one in plan["notAffected"]:
+            self.counts["not affected"] += 1
+            if not self.can_go(one, {}):
+                self.wrong.append(f"{one['repository']} is affected")
+        self.counts["not certain"] += len(plan["notCertain"])
+
+    def after(self, step: Json, changes: list[Json]) -> Json:
+        return self.world.edited(self.world.files[step["repository"]], changes)
+
+    def check_step(self, step: Json, wave: int, fresh: Published) -> None:
+        name = step["repository"]
+        group = {other: fresh[other] for other in step["togetherWith"] if other in fresh}
+        available = self.released | group
+        self.counts["goes"] += 1
+        said = self.world.refusal(name, self.after(step, step["changes"]), available, step)
+        if said:
+            self.wrong.append(f"{name} cannot go in wave {wave}: {said}")
+        if group:
+            self.counts["together"] += 1
+            if self.can_go(step, self.released):
+                self.wrong.append(f"{name} did not have to wait for {sorted(group)}")
+        elif wave > 1:
+            self.counts["waited"] += 1
+            if self.can_go(step, self.before):
+                self.wrong.append(f"{name} could have gone before wave {wave}")
+        for change in step["changes"]:
+            self.counts["changes"] += 1
+            rest = [other for other in step["changes"] if other != change]
+            if not self.world.refusal(name, self.after(step, rest), available, step):
+                self.wrong.append(f"{name} did not need {change}")
+
+    def can_go(self, step: Json, released: Published) -> bool:
+        """Tries every version of the language with every change that is possible."""
+        name = step["repository"]
+        values = self.world.loosened(self.world.files[name])
+        return any(
+            not self.world.refusal(
+                name, values, released, {"rootVersion": None, **step, "runtime": runtime}
+            )
+            for runtime in self.world.runtimes
+        )
+
+
+def main(make: Callable[[int, Path], World]) -> int:
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--worlds", type=int, default=30)
+    parser.add_argument("--seed", type=int, default=0)
+    options = parser.parse_args()
+    counts: Counter[str] = Counter()
+    failures = 0
+    for seed in range(options.seed, options.seed + options.worlds):
+        with tempfile.TemporaryDirectory() as directory:
+            place = Path(directory).resolve()
+            world = make(seed, place)
+            follower = Follower(world, counts)
+            follower.follow(make_plan(place, world.write()))
+        for line in follower.wrong:
+            failures += 1
+            print(f"world {seed}: {line}", flush=True)
+    print(options.worlds, "worlds", dict(counts), failures, "wrong")
+    return 1 if failures else 0

@@ -1,0 +1,124 @@
+"""Turns plans into one document for programs."""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from upgradeorder.clean import clean
+from upgradeorder.model import Problem, Repository
+from upgradeorder.plan import Blocked, Move, Plan
+from upgradeorder.reasons import reasons
+
+FORMAT = 1
+
+
+@dataclass(frozen=True)
+class Answer:
+    """Everything that a run found out."""
+
+    wishes: tuple[str, ...]
+    date: str | None
+    plans: tuple[Plan, ...]
+    problems: tuple[Problem, ...]
+    repositories: tuple[Repository, ...]
+
+    @property
+    def is_complete(self) -> bool:
+        return not self.problems and not any(plan.unsure for plan in self.plans)
+
+
+def document(answer: Answer) -> dict[str, object]:
+    return {
+        "format": FORMAT,
+        "wishes": list(answer.wishes),
+        "packagesFrom": answer.date,
+        "complete": answer.is_complete,
+        "plans": [plan_document(plan) for plan in answer.plans],
+        "notRead": [
+            {"path": clean(problem.where), "reason": clean(problem.what)}
+            for problem in answer.problems
+        ],
+        "notes": [
+            {**identity(one), "note": clean(note)}
+            for one in answer.repositories
+            for note in one.notes
+        ],
+    }
+
+
+def identity(repository: Repository) -> dict[str, object]:
+    return {
+        "repository": clean(repository.name),
+        "path": clean(str(repository.path)),
+        "ecosystem": repository.manifest.ecosystem,
+        "branch": repository.branch and clean(repository.branch),
+        "lastRelease": repository.latest,
+    }
+
+
+def plan_document(plan: Plan) -> dict[str, object]:
+    return {
+        "ecosystem": plan.ecosystem,
+        "wish": clean(str(plan.wish)),
+        "targets": list(map(clean, plan.targets)),
+        "withoutWishedVersion": list(map(clean, plan.left_alone)),
+        "waves": [
+            {"wave": number, "repositories": [move_document(move) for move in wave]}
+            for number, wave in enumerate(plan.waves, 1)
+        ],
+        "notCertain": [move_document(move) for move in plan.unsure],
+        "heldBack": [blocked_document(blocked) for blocked in plan.blocked],
+        "notAffected": [identity(one) for one in plan.unaffected],
+    }
+
+
+def move_document(move: Move) -> dict[str, object]:
+    return {
+        **identity(move.repository),
+        "file": move.repository.manifest.file,
+        "changes": [
+            {
+                "package": clean(edit.requirement.name),
+                "kind": str(edit.requirement.kind),
+                "from": clean(edit.requirement.constraint),
+                "to": clean(edit.constraint),
+                "wished": edit.wished,
+            }
+            for edit in move.edits
+        ],
+        "release": move.release,
+        "alreadyInFiles": move.unreleased,
+        "togetherWith": cleaned(move.together),
+        "needsReleaseOf": cleaned(move.uses),
+        "runtime": move.runtime,
+        "lowered": [
+            {"package": clean(name), "from": old, "to": new} for name, old, new in move.lowered
+        ],
+        "rootVersion": move.itself,
+        "versions": {clean(name): version for name, version in sorted(move.versions.items())},
+        "noDataAbout": cleaned(move.guessed),
+        "doubts": cleaned(move.doubts),
+    }
+
+
+def cleaned(texts: Iterable[str]) -> list[str]:
+    return [clean(text) for text in texts]
+
+
+def blocked_document(blocked: Blocked) -> dict[str, object]:
+    return {
+        **identity(blocked.repository),
+        "waitsFor": cleaned(blocked.waits_for),
+        "reasons": [
+            {
+                "package": clean(reason.package) or None,
+                "version": reason.version,
+                "newest": reason.newest,
+                "asksFor": clean(reason.needs),
+                "constraint": clean(reason.constraint),
+                "through": cleaned(reason.through),
+            }
+            for reason in reasons(blocked)
+        ],
+        "onlyForDevelopment": blocked.development_only,
+        "alsoWithoutTheWish": blocked.broken_today,
+    }

@@ -1,0 +1,64 @@
+"""Picks from a proof that nothing works the parts that a person needs."""
+
+from collections import deque
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from upgradeorder.plan import Blocked
+from upgradeorder.solver import Fact
+
+
+@dataclass(frozen=True)
+class Reason:
+    """A version of a package that asks for something that does not go with the wish."""
+
+    package: str
+    version: str
+    newest: bool
+    needs: str
+    constraint: str
+    through: tuple[str, ...]
+
+
+def reasons(blocked: Blocked) -> list[Reason]:
+    """The requirements that shut the wish out, otherwise everything that the proof used."""
+    newest: dict[tuple[str, str], Fact] = {}
+    for fact in blocked.facts:
+        key = (fact.package, fact.needs)
+        if fact.package and (key not in newest or is_later(fact, newest[key], blocked)):
+            newest[key] = fact
+    about_wish = [fact for fact in newest.values() if fact in blocked.against]
+    shown = about_wish or list(newest.values()) or list(blocked.facts)
+    paths = routes(blocked.facts)
+    return [
+        Reason(
+            fact.package,
+            fact.versions,
+            blocked.newest.get(fact.package) == fact.versions,
+            fact.needs,
+            fact.constraint,
+            paths.get(fact.package, ()),
+        )
+        for fact in shown
+    ]
+
+
+def is_later(first: Fact, second: Fact, blocked: Blocked) -> bool:
+    order = blocked.orders.get(first.package, ())
+    return order.index(first.versions) > order.index(second.versions)
+
+
+def routes(facts: Iterable[Fact]) -> dict[str, tuple[str, ...]]:
+    """For every package the packages that lead to it from the repository."""
+    asked: dict[str, list[str]] = {}
+    for fact in facts:
+        asked.setdefault(fact.package, []).append(fact.needs)
+    paths: dict[str, tuple[str, ...]] = {"": ()}
+    waiting = deque([""])
+    while waiting:
+        name = waiting.popleft()
+        for other in asked.get(name, ()):
+            if other not in paths:
+                paths[other] = (*paths[name], name) if name else ()
+                waiting.append(other)
+    return paths

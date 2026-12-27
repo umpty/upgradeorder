@@ -1,0 +1,142 @@
+"""Writes plans for people."""
+
+from collections.abc import Iterable, Iterator
+
+from upgradeorder.clean import clean
+from upgradeorder.plan import Blocked, Move, Plan
+from upgradeorder.reasons import Reason, reasons
+from upgradeorder.report import Answer
+
+LANGUAGES = {"composer": "PHP", "npm": "Node", "python": "Python"}
+SHOWN = 6
+
+
+def answer_lines(answer: Answer) -> Iterator[str]:
+    for place, plan in enumerate(answer.plans):
+        if place:
+            yield ""
+        yield from plan_lines(plan, answer)
+    yield from left_lines(answer)
+
+
+def plan_lines(plan: Plan, answer: Answer) -> Iterator[str]:
+    since = f"packages as of {answer.date}" if answer.date else "no data about other packages"
+    yield f"{clean(str(plan.wish))} ({plan.ecosystem}), {since}"
+    for number, wave in enumerate(plan.waves, 1):
+        yield ""
+        yield f"Wave {number}: {'can go now' if number == 1 else f'after wave {number - 1}'}"
+        for move in wave:
+            yield from move_lines(move, plan)
+    if plan.unsure:
+        yield ""
+        yield "Not certain"
+        for move in plan.unsure:
+            yield from unsure_lines(move, plan)
+    if plan.blocked:
+        yield ""
+        yield "Held back"
+        for blocked in plan.blocked:
+            yield from blocked_lines(blocked, plan)
+    if plan.unaffected:
+        yield ""
+        yield f"Not affected: {listed(one.name for one in plan.unaffected)}"
+    if plan.left_alone:
+        yield ""
+        yield f"No {clean(plan.wish.constraint)} exists of: {listed(plan.left_alone)}"
+
+
+def listed(names: Iterable[str]) -> str:
+    known = [clean(name) for name in names]
+    more = f" and {len(known) - SHOWN} more, see --json" if len(known) > SHOWN + 1 else ""
+    return ", ".join(known[:SHOWN] if more else known) + more
+
+
+def move_lines(move: Move, plan: Plan) -> Iterator[str]:
+    yield f"  {clean(move.repository.name)}"
+    yield from (f"    {line}" for line in work(move, plan))
+
+
+def work(move: Move, plan: Plan) -> Iterator[str]:
+    for edit in move.edits:
+        kind = "" if edit.requirement.kind == "require" else f" ({edit.requirement.kind})"
+        yield (
+            f"{clean(edit.requirement.name)}{kind}: "
+            f"{clean(edit.requirement.constraint)} -> {clean(edit.constraint)}"
+        )
+    if move.unreleased:
+        last = move.repository.latest
+        yield f"release {move.release}, the files are ahead of {last}"
+    elif move.release:
+        yield f"release {move.release}"
+    elif not move.edits:
+        yield "nothing to change"
+    if move.together:
+        yield f"at the same time as {listed(move.together)}, they need each other"
+    if move.uses:
+        yield f"uses {listed(f'{name} {move.versions[name]}' for name in move.uses)}"
+    if move.runtime and move.runtime != move.runtime_today:
+        yield f"runs on {LANGUAGES[plan.ecosystem]} {move.runtime} or newer"
+    for name, old, new in move.lowered:
+        yield f"takes {clean(name)} down from {old} to {new}"
+    if (
+        move.itself
+        and plan.ecosystem == "composer"
+        and not move.repository.manifest.release.version
+    ):
+        yield f"Composer needs COMPOSER_ROOT_VERSION={move.itself}, others here ask for this one"
+
+
+def unsure_lines(move: Move, plan: Plan) -> Iterator[str]:
+    yield f"  {clean(move.repository.name)}"
+    if move.guessed:
+        yield f"    no data about {listed(move.guessed)}"
+    for doubt in move.doubts:
+        yield f"    {clean(doubt)}"
+    if move.edits or move.uses:
+        yield from (f"    if that fits: {line}" for line in work(move, plan))
+
+
+def blocked_lines(blocked: Blocked, plan: Plan) -> Iterator[str]:
+    yield f"  {clean(blocked.repository.name)}"
+    if blocked.waits_for:
+        yield f"    waits for {listed(blocked.waits_for)}"
+    found = reasons(blocked)
+    for reason in found[:SHOWN]:
+        yield f"    {reason_line(reason)}"
+    if len(found) > SHOWN:
+        yield f"    and {len(found) - SHOWN} more reasons, see --json"
+    if not found and not blocked.waits_for:
+        yield "    no combination of versions works"
+    if blocked.development_only:
+        yield "    only for development, with --no-dev it can go"
+    if blocked.broken_today:
+        yield f"    cannot be installed today either, without {clean(str(plan.wish))}"
+
+
+def reason_line(reason: Reason) -> str:
+    who = clean(reason.package) or "it"
+    version = f" {reason.version}" if reason.version else ""
+    newest = " (newest)" if reason.newest else ""
+    through = f", through {' and '.join(map(clean, reason.through))}" if reason.through else ""
+    match reason.constraint:
+        case "not released":
+            return f"{who}{version} is not released{through}"
+        case "replaced":
+            return f"{who}{version}{newest} replaces {clean(reason.needs)}{through}"
+        case constraint:
+            needs = f"{clean(reason.needs)} {clean(constraint)}"
+            return f"{who}{version}{newest} asks for {needs}{through}"
+
+
+def left_lines(answer: Answer) -> Iterator[str]:
+    if answer.problems:
+        yield ""
+        yield "Not read"
+        for problem in answer.problems:
+            yield f"  {clean(problem.where)}: {clean(problem.what)}"
+    notes = [(one.name, note) for one in answer.repositories for note in one.notes]
+    if notes:
+        yield ""
+        yield "Taken into account"
+        for name, note in notes:
+            yield f"  {clean(name)}: {clean(note)}"

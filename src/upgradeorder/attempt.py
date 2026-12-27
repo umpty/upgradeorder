@@ -1,0 +1,153 @@
+"""Finds the smallest change with which one repository can be installed with the wish."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+
+from upgradeorder.model import Kind, Requirement
+from upgradeorder.resolve import Installed, Question, Stuck, resolve
+from upgradeorder.solver import Fact
+from upgradeorder.universe import Universe
+
+
+@dataclass(frozen=True)
+class Edit:
+    """A requirement of a repository that has to change."""
+
+    requirement: Requirement
+    constraint: str
+    wished: bool
+
+
+@dataclass(frozen=True)
+class Possible:
+    """A repository that can be installed with the wish after these edits."""
+
+    edits: tuple[Edit, ...]
+    requirements: tuple[Requirement, ...]
+    installed: Installed
+
+
+@dataclass(frozen=True)
+class Impossible:
+    facts: tuple[Fact, ...]
+    too_hard: bool = False
+
+    @property
+    def waits_for(self) -> frozenset[str]:
+        return frozenset(fact.package for fact in self.facts if fact.constraint == "not released")
+
+
+@dataclass(frozen=True)
+class Goal:
+    """The wished versions of every package that the wish is about."""
+
+    targets: Mapping[str, str] = field(default_factory=dict)
+    stabilities: Mapping[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Subject:
+    """A repository with what it asks for and what is wished for it."""
+
+    universe: Universe
+    name: str
+    requirements: tuple[Requirement, ...]
+    lowest_stability: int
+    goal: Goal
+
+    def question(
+        self, requirements: tuple[Requirement, ...], released: frozenset[str], *, guess: bool
+    ) -> Question:
+        stabilities = dict(self.goal.stabilities)
+        for one in requirements:
+            flag = self.universe.rules.stability_flag(one.constraint)
+            if flag is not None:
+                stabilities[one.name] = min(flag, stabilities.get(one.name, flag))
+        return Question(
+            name=self.name,
+            requirements=requirements,
+            released=released,
+            targets=self.goal.targets,
+            lowest_stability=self.lowest_stability,
+            stabilities=stabilities,
+            pinned=any(one.kind == Kind.PLATFORM for one in requirements),
+            guess=guess,
+        )
+
+
+def wished_edits(
+    universe: Universe, requirements: tuple[Requirement, ...], goal: Goal
+) -> dict[int, str]:
+    """The requirements that shut the wished versions out, with what they have to become."""
+    edits = {}
+    for place, one in enumerate(requirements):
+        wish = goal.targets.get(one.name)
+        if wish is None:
+            continue
+        universe.ensure([one.name])
+        wanted = universe.mask(one.name, wish)
+        if universe.mask(one.name, one.constraint) & wanted:
+            continue
+        if one.kind == Kind.PLATFORM:
+            versions = universe.entries[one.name].versions
+            lowest = versions[(wanted & -wanted).bit_length() - 2]
+            edits[place] = universe.rules.raised(one.constraint, lowest, pinned=True)
+        else:
+            edits[place] = universe.rules.widened(one.constraint, wish)
+    return edits
+
+
+def attempt(
+    subject: Subject, released: frozenset[str], *, guess: bool = False
+) -> Possible | Impossible:
+    universe, requirements = subject.universe, subject.requirements
+    wished = wished_edits(universe, requirements, subject.goal)
+    asked = applied(requirements, wished)
+    base = subject.question(asked, released, guess=guess)
+    raised: frozenset[int] = frozenset()
+    result = resolve(universe, base)
+    while isinstance(result, Stuck):
+        in_the_way = {fact.own for fact in result.facts if fact.own is not None}
+        more = (
+            frozenset(place for place in in_the_way if asked[place].name != subject.name) - raised
+        )
+        if result.too_hard or not more:
+            return Impossible(result.facts, result.too_hard)
+        raised |= more
+        result = resolve(universe, replace(base, raised=raised))
+    for place in sorted(raised, reverse=True):
+        smaller = resolve(universe, replace(base, raised=raised - {place}))
+        if isinstance(smaller, Installed):
+            raised -= {place}
+            result = smaller
+    needed = {
+        place: universe.rules.raised(
+            asked[place].constraint,
+            result.versions[asked[place].name],
+            pinned=asked[place].kind == Kind.PLATFORM,
+        )
+        for place in raised
+    }
+    final = applied(asked, needed)
+    if needed:
+        confirmed = resolve(universe, subject.question(final, released, guess=guess))
+        if isinstance(confirmed, Stuck):
+            return Impossible(confirmed.facts, too_hard=True)
+        result = confirmed
+    return Possible(
+        tuple(
+            Edit(requirements[place], final[place].constraint, wished=place in wished)
+            for place in sorted(wished.keys() | needed.keys())
+        ),
+        final,
+        result,
+    )
+
+
+def applied(
+    requirements: tuple[Requirement, ...], edits: Mapping[int, str]
+) -> tuple[Requirement, ...]:
+    return tuple(
+        replace(one, constraint=edits[place]) if place in edits else one
+        for place, one in enumerate(requirements)
+    )

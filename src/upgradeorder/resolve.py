@@ -1,0 +1,149 @@
+"""Tells whether one repository can be installed, with which versions, or what is in the way."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from upgradeorder.model import Requirement
+from upgradeorder.solver import ABSENT, Fact, Rule, Solver, TooHardError
+from upgradeorder.universe import UNKNOWN, Universe
+
+ROOT = ""
+NOT_ASKED = "asked for by nobody"
+
+
+@dataclass(frozen=True)
+class Question:
+    """One repository, what it asks for, and what is allowed to be installed."""
+
+    name: str
+    requirements: tuple[Requirement, ...]
+    released: frozenset[str]
+    targets: Mapping[str, str] = field(default_factory=dict)
+    lowest_stability: int = 0
+    stabilities: Mapping[str, int] = field(default_factory=dict)
+    raised: frozenset[int] = frozenset()
+    pinned: bool = False
+    guess: bool = False
+
+
+@dataclass(frozen=True)
+class Installed:
+    versions: dict[str, str]
+    guessed: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Stuck:
+    facts: tuple[Fact, ...]
+    too_hard: bool = False
+
+
+def resolve(universe: Universe, question: Question) -> Installed | Stuck:
+    """A stand-in for another package only counts when something asks for it by name.
+
+    Composer looks at packages that are asked for, and never adds one because it would fit.
+    """
+    universe.ensure(requirement.name for requirement in question.requirements)
+    rules = first_rules(universe, question)
+    while True:
+        chosen = search(universe, question, rules)
+        if isinstance(chosen, Stuck):
+            return chosen
+        unasked = find_unasked(universe, question, chosen)
+        if not unasked:
+            guessed = (name for name, version in chosen.items() if version == UNKNOWN)
+            return Installed(chosen, tuple(sorted(guessed)))
+        rules += [asked_rule(universe, name) for name in unasked]
+
+
+def search(universe: Universe, question: Question, rules: list[Rule]) -> dict[str, str] | Stuck:
+    own = universe.entries[question.name]
+    solver = Solver(
+        lambda index, place: [] if index == own.index else universe.expand(index, place)
+    )
+    for name, entry in universe.entries.items():
+        runtime = name == universe.rules.runtime
+        solver.add_variable(
+            start(universe, question, name),
+            rising=runtime
+            or any(question.requirements[place].name == name for place in question.raised),
+            rank=0 if runtime else 1,
+        )
+        if entry.index != len(solver.domains) - 1:
+            raise AssertionError("the packages are out of order")
+    try:
+        result = solver.solve(rules)
+    except TooHardError:
+        return Stuck((), too_hard=True)
+    if isinstance(result, Rule):
+        return Stuck(tuple(result.facts()))
+    return {
+        universe.names[index]: universe.entries[universe.names[index]].versions[place - 1]
+        for index, place in result.items()
+    }
+
+
+def asked_rule(universe: Universe, name: str) -> Rule:
+    entry = universe.entries[name]
+    terms = {entry.index: entry.present}
+    for other, versions in universe.askers(name).items():
+        if other != entry.index:
+            asker = universe.entries[universe.names[other]]
+            terms[other] = (asker.present | ABSENT) & ~versions
+    return Rule(tuple(sorted(terms.items())), Fact(ROOT, "", name, NOT_ASKED))
+
+
+def start(universe: Universe, question: Question, name: str) -> int:
+    """The versions of a package that may be looked at in this repository."""
+    lowest = question.stabilities.get(name, question.lowest_stability)
+    if name != universe.rules.runtime:
+        return universe.start(name, lowest, guess=question.guess)
+    entry = universe.entries[name]
+    allowed = universe.start(name, 0, guess=False)
+    if not question.pinned:
+        for pin in universe.pins:
+            allowed &= ~entry.bit(pin)
+    return allowed
+
+
+def first_rules(universe: Universe, question: Question) -> list[Rule]:
+    rules = []
+    for name, entry in universe.entries.items():
+        if entry.planned and name not in question.released and name != question.name:
+            fact = Fact(name, entry.planned, name, "not released")
+            rules.append(Rule(((entry.index, entry.bit(entry.planned)),), fact))
+    for name, constraint in question.targets.items():
+        entry = universe.entries[name]
+        refused = entry.present & ~universe.mask(name, constraint)
+        if refused:
+            rules.append(Rule(((entry.index, refused),), Fact(ROOT, "", name, constraint)))
+    for place, requirement in enumerate(question.requirements):
+        fact = Fact(ROOT, "", requirement.name, requirement.constraint, own=place)
+        extra = above(universe, requirement) if place in question.raised else 0
+        if rule := universe.needs({}, requirement, fact, extra):
+            rules.append(rule)
+    own = universe.entries[question.name]
+    if own.planned is None:
+        raise AssertionError(f"{question.name} is not a repository")
+    itself = own.bit(own.planned)
+    fact = Fact(ROOT, "", question.name, "itself")
+    rules.append(Rule(((own.index, (own.present | ABSENT) & ~itself),), fact))
+    rules += universe.refusals(question.name, itself.bit_length() - 1)
+    return rules
+
+
+def above(universe: Universe, requirement: Requirement) -> int:
+    """The versions that are newer than everything the requirement allows."""
+    allowed = universe.mask(requirement.name, requirement.constraint)
+    entry = universe.entries[requirement.name]
+    return entry.present & ~((1 << allowed.bit_length()) - 1)
+
+
+def find_unasked(universe: Universe, question: Question, chosen: dict[str, str]) -> tuple[str, ...]:
+    asked = {requirement.name for requirement in question.requirements}
+    asked |= {question.name, universe.rules.runtime}
+    for name, version in chosen.items():
+        release = universe.entries[name].releases.get(version)
+        if release and name != question.name:
+            asked.update(one.name for one in release.requirements if not one.optional)
+    return tuple(sorted(chosen.keys() - asked))

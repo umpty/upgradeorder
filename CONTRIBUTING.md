@@ -13,3 +13,5 @@ runs the lint, tests and audit of CI. `make fmt` formats. A change is ready when
 - [uv](https://docs.astral.sh/uv/) 0.14 or newer
 - make and jq
 - `make setup` installs the rest
+- git, for the tests
+- `make prove` also needs PHP, Composer, Node and npm
