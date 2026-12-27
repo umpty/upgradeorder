@@ -97,7 +97,7 @@ def installed_nested(
     universe = inspector.universe
     below = Findings()
     for name in names:
-        if chosen[name] != UNKNOWN:
+        if chosen[name] in universe.entries[name].releases:
             below.add(inspector.inspect(name, chosen[name], chosen))
     taken = picks(universe, question)
     for name in names:
@@ -105,7 +105,8 @@ def installed_nested(
         for need in release.requirements if release else ():
             if need.kind == Kind.PEER and need.name in names and need.name not in taken:
                 taken[need.name] = pick(universe, need, question.released) or chosen[need.name]
-    unknown = {name for name, version in chosen.items() if version == UNKNOWN} | below.unknown
+    unknown = {name for name in names if chosen[name] not in universe.entries[name].releases}
+    unknown |= below.unknown
     return Installed(
         chosen,
         tuple(sorted(unknown)),

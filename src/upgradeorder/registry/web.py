@@ -4,6 +4,7 @@ import ipaddress
 import time
 import urllib.error
 import urllib.request
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from http.client import HTTPMessage
@@ -16,6 +17,7 @@ from upgradeorder.read.values import ReadError, parse_json
 SECONDS = 30
 TRIES = 3
 LARGEST = 128 * 1024 * 1024
+GZIP = 16 + zlib.MAX_WBITS
 NOT_THERE = {404, 410}
 BUSY = {429, 500, 502, 503, 504}
 
@@ -68,6 +70,7 @@ class Web:
             address,
             headers={
                 "Accept": accept,
+                "Accept-Encoding": "gzip",
                 "User-Agent": f"upgradeorder/{version('upgradeorder')}",
             },
         )
@@ -78,6 +81,8 @@ class Web:
             try:
                 with opener.open(request, timeout=SECONDS) as answer:
                     content = answer.read(LARGEST + 1)
+                    if answer.headers.get("Content-Encoding") == "gzip":
+                        content = zlib.decompressobj(GZIP).decompress(content, LARGEST + 1)
                 if len(content) > LARGEST:
                     raise WebError(f"the answer is larger than {LARGEST // 1024 // 1024} MB")
                 return parse_json(content)
@@ -90,6 +95,8 @@ class Web:
                     break
             except ReadError as error:
                 raise WebError(f"the answer {error}") from error
+            except zlib.error as error:
+                raise WebError("the answer is damaged") from error
             except (urllib.error.URLError, OSError) as error:
                 reason = getattr(error, "reason", error)
                 problem = f"it cannot be reached: {reason}"

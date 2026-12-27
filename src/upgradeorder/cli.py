@@ -154,7 +154,11 @@ def run_fetch(options: argparse.Namespace) -> int:
     ]
     names = {
         registry.ecosystem: choose_names(
-            found.repositories, registry, options.include, options.exclude
+            found.repositories,
+            registry,
+            RULES[registry.ecosystem],
+            options.include,
+            options.exclude,
         )
         for registry in registries
     }

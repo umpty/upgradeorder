@@ -1,8 +1,8 @@
 """Measures the budgets of the brief on made up repositories of a realistic size."""
 
+import importlib
 import json
 import random
-import resource
 import statistics
 import subprocess
 import sys
@@ -22,6 +22,16 @@ def seconds(arguments: list[str]) -> float:
     started = time.perf_counter()
     subprocess.run([SCRIPT, *arguments], check=False, capture_output=True)
     return time.perf_counter() - started
+
+
+def peak_of_children() -> int | None:
+    """In megabytes. Windows does not tell it."""
+    try:
+        resource = importlib.import_module("resource")
+    except ImportError:
+        return None
+    peak: int = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    return round(peak / (1 << 20 if sys.platform == "darwin" else 1 << 10))
 
 
 def fill(work: Work) -> None:
@@ -56,14 +66,14 @@ def main() -> None:
         arguments = ["plan", str(work.top), "--data", str(work.data), "--to", "frame/*:^8.0"]
         plans = [seconds(arguments) for _ in range(RUNS)]
         size = work.data.stat().st_size
-    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    peak = peak_of_children()
     print(
         json.dumps(
             {
                 "startMedianMs": round(statistics.median(starts) * 1000),
                 "planMedianSeconds": round(statistics.median(plans), 2),
                 "planSpreadSeconds": [round(min(plans), 2), round(max(plans), 2)],
-                "peakMegabytes": round(peak / (1 << 20 if sys.platform == "darwin" else 1 << 10)),
+                "peakMegabytes": peak,
                 "dataMegabytes": round(size / 1_000_000, 1),
                 "waves": [len(wave["repositories"]) for wave in plan["waves"]],
                 "heldBack": len(plan["heldBack"]),

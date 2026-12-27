@@ -3,7 +3,7 @@
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from functools import cache, total_ordering
+from functools import cache, cached_property, total_ordering
 
 from upgradeorder.rules.base import RuleError, check_length
 
@@ -29,7 +29,7 @@ class Version:
     numbers: tuple[int, int, int]
     prerelease: tuple[int | str, ...] = ()
 
-    @property
+    @cached_property
     def key(self) -> tuple[tuple[int, int, int], bool, tuple[tuple[bool, int, str], ...]]:
         parts = tuple(
             (False, part, "") if isinstance(part, int) else (True, 0, part)

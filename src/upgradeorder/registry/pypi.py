@@ -1,7 +1,7 @@
 """Packages of Python from PyPI. What a version asks for is one question for each version."""
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -9,6 +9,7 @@ from urllib.parse import quote
 from upgradeorder.model import Package, Release
 from upgradeorder.read.python import release
 from upgradeorder.read.values import ReadError, items, table
+from upgradeorder.registry.choice import choose
 from upgradeorder.registry.web import Web, WebError
 from upgradeorder.rules.python import PythonRules
 
@@ -16,8 +17,6 @@ ADDRESS = "https://pypi.org"
 SIMPLE = "application/vnd.pypi.simple.v1+json"
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 AT_ONCE = 16
-MOST_VERSIONS = 24
-NEWEST_VERSIONS = 8
 RULES = PythonRules()
 
 
@@ -42,7 +41,7 @@ class PyPI:
 
     def complete(self, package: Package, versions: list[str]) -> list[str]:
         """Asks what these versions need, or the ones that matter most when there are many."""
-        chosen = [one for one in choose(versions) if one not in package.releases]
+        chosen = [one for one in choose(versions, RULES.stability) if one not in package.releases]
         with ThreadPoolExecutor(AT_ONCE) as pool:
             found = list(pool.map(lambda version: self.needs(package.name, version), chosen))
         for version, one in zip(chosen, found, strict=True):
@@ -67,18 +66,3 @@ class PyPI:
 def is_withdrawn(answer: Mapping[str, object], info: Mapping[str, object]) -> bool:
     files = [one for one in items(answer, "urls") if isinstance(one, dict)]
     return info.get("yanked") is True or not files
-
-
-def choose(versions: Iterable[str]) -> list[str]:
-    """The newest ones, and then the newest of every minor version."""
-    finished = [one for one in versions if RULES.stability(one)] or list(versions)
-    if len(finished) <= MOST_VERSIONS:
-        return finished
-    chosen = dict.fromkeys(reversed(finished[-NEWEST_VERSIONS:]))
-    series: set[tuple[str, ...]] = set()
-    for version in reversed(finished):
-        minor = tuple(version.split(".")[:2])
-        if minor not in series and len(chosen) < MOST_VERSIONS:
-            series.add(minor)
-            chosen[version] = None
-    return [version for version in finished if version in chosen]

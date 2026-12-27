@@ -96,7 +96,8 @@ class Inspector:
 
     def inspect_at_top(self, name: str, version: str, findings: Findings) -> None:
         entry = self.universe.entries[name]
-        needs = [one for one in entry.releases[version].requirements if one.kind == Kind.PEER]
+        release = entry.releases.get(version)
+        needs = [one for one in release.requirements if one.kind == Kind.PEER] if release else []
         if not needs or self.top.get(name, version) != version:
             return
         findings.top |= {name, *(need.name for need in needs)}
@@ -132,7 +133,11 @@ class Inspector:
         while waiting:
             asker = waiting.pop()
             version = below.own[asker]
-            for peer in self.universe.entries[asker].releases[version].requirements:
+            release = self.universe.entries[asker].releases.get(version)
+            if release is None:
+                findings.unknown.add(asker)
+                continue
+            for peer in release.requirements:
                 if peer.kind != Kind.PEER:
                     continue
                 present = below.own.get(peer.name) or below.shared.get(peer.name)
@@ -178,7 +183,7 @@ def refusals(inspector: Inspector, names: set[str], *, guess: bool) -> list[Rule
     chosen = inspector.top
     rules = []
     for name in sorted(names & chosen.keys()):
-        if chosen[name] == UNKNOWN:
+        if chosen[name] not in inspector.universe.entries[name].releases:
             continue
         findings = inspector.inspect(name, chosen[name], chosen)
         if findings.impossible:

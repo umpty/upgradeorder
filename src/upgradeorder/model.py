@@ -1,5 +1,6 @@
 """What is known about repositories, packages and wishes."""
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -84,6 +85,8 @@ class Package:
     known: bool = True
     latest: str | None = None
     unread: list[str] = field(default_factory=list)
+    deprecated: set[str] = field(default_factory=set)
+    raw: Mapping[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -94,10 +97,15 @@ class Problem:
     what: str
 
 
-def newest(package: Package, fitting: list[str]) -> str | None:
-    """The version that npm takes from the ones that fit, which are in order."""
-    good = [version for version in fitting if not package.releases[version].deprecated]
-    if package.latest in good:
-        return package.latest
-    best = good or fitting
-    return best[-1] if best else None
+def newest(package: Package, order: list[str], fits: Callable[[str], bool]) -> str | None:
+    """The version that npm takes of all versions in order, when it has to fit."""
+    latest = package.latest
+    if latest in order and latest not in package.deprecated and fits(latest):
+        return latest
+    withdrawn = None
+    for version in reversed(order):
+        if fits(version):
+            if version not in package.deprecated:
+                return version
+            withdrawn = withdrawn or version
+    return withdrawn

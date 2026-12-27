@@ -3,7 +3,7 @@
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from functools import cache, total_ordering
+from functools import cache, cached_property, total_ordering
 
 from upgradeorder.rules.base import RuleError, check_length
 
@@ -63,7 +63,7 @@ class Version:
     unfinished: bool = False
     branch: str = ""
 
-    @property
+    @cached_property
     def key(self) -> tuple[tuple[int, ...], int, tuple[int, ...], bool]:
         return (self.numbers, self.stability, self.counter, not self.unfinished)
 
