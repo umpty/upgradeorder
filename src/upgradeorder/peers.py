@@ -48,7 +48,10 @@ class PeerSet:
         return None
 
     def add(self, need: Requirement, asker: str, other: Requirement | None = None) -> None:
-        """Takes a version for a requirement, preferably one that suits the other as well."""
+        """Takes a version for a requirement, preferably one that suits the other as well.
+
+        With another one that is what the asker needs, and only that makes it required.
+        """
         self.steps += 1
         version = self.pick(need)
         if version is None or self.steps > MOST_STEPS:
@@ -58,7 +61,7 @@ class PeerSet:
             if second is not None and self.fits(need, second):
                 version = second
         self.chosen[need.name] = version
-        if asker in self.required and not need.optional:
+        if asker in self.required and not (other or need).optional:
             self.required.add(need.name)
         self.add_peers(need.name, version)
 
@@ -81,8 +84,10 @@ class PeerSet:
                 self.add(peer, name)
             return
         if present is None and direct:
-            self.add(direct, "", peer)
+            self.add(direct, name, peer)
             if self.chosen.get(name) != version or self.fits(peer, self.chosen[peer.name]):
+                return
+            if peer.name not in self.required:
                 return
         elif self.can_replace(peer, direct):
             self.add(peer, name)

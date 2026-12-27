@@ -185,6 +185,8 @@ class Tree:
             self.note(node, not_known(name), copy.why)
             return
         higher, why = self.highest(name, release, (*node.place, own))
+        if higher[-1] is own:
+            self.check_optional(node, own, name, release)
         lifted = Copy(copy.version, copy.why | why | node.copy.why, copy.users)
         if len(higher) == 1:
             lifted.why |= {Test(name, f"{LIFTED}{copy.version}")}
@@ -198,6 +200,17 @@ class Tree:
             lifted.users += present.users if present else []
         higher[-1].copies[name] = lifted
         self.add(Node(name, release, higher, lifted, node.source))
+
+    def check_optional(self, node: Node, own: Directory, name: str, release: Release) -> None:
+        """An optional peer that does not fit is in the way of what cannot go any higher."""
+        for peer in self.peers(name, release.version):
+            if peer.optional:
+                present, why = self.look(peer.name, (*node.place, own), peer.constraint)
+                if present and not self.fits(peer, present.version):
+                    fact = Fact(
+                        name, release.version, peer.name, peer.constraint, through=node.name
+                    )
+                    self.note(node, fact, why | own.reason(name))
 
     def join(self, node: Node, own: Directory, need: Requirement) -> None:
         """What fits and can be seen from here is not installed once more."""
@@ -359,6 +372,8 @@ class Tree:
             before = present.why if present else NO_REASON
             own.copies[name] = Copy(taken, why | before, everyone)
             return [name, *(other for other, _ in beside if other != asker)]
+        if peer.optional:
+            return []
         for other, _ in beside:
             why |= own.reason(other)
         together = self.universe.mask(name, peer.constraint)

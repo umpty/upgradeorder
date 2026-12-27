@@ -326,3 +326,32 @@ def test_a_member_behind_a_link_out_of_the_repository_is_not_found(tmp_path: Pat
     (tmp_path / "clone" / "packages").symlink_to(tmp_path / "outside")
     assert [path.name for path in below(tmp_path / "clone", "*/*")] == ["ui"]
     assert below(tmp_path / "clone", "packages/private") == []
+
+
+@pytest.mark.parametrize("optional", [True, False])
+def test_an_optional_peer_only_counts_where_a_package_ends_up(frame: Work, optional: bool) -> None:
+    """Icons goes up to frame 19, away from the frame 18 of ui. npm refuses it when required."""
+    meta = {"peerDependenciesMeta": {"frame": {"optional": True}}} if optional else {}
+    frame.npm_package("icons", {"2.0.0": {"peerDependencies": {"frame": "^19.0.0"}, **meta}})
+    frame.npm_package("ui", {"1.0.0": {"dependencies": {**CORE, "icons": "^2.0.0"}}})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "ui": "^1.0.0"}})
+    assert ("@acme/shop" in steps(plan(frame))) == optional
+
+
+def test_an_optional_peer_is_in_the_way_of_what_cannot_go_up(frame: Work) -> None:
+    meta = {"peerDependenciesMeta": {"frame": {"optional": True}}}
+    old = {"peerDependencies": {"frame": "^17.0.0"}, **meta}
+    frame.npm_package("icons", {"2.0.0": old, "3.0.0": {}})
+    frame.npm_package("ui", {"1.0.0": {"dependencies": {**CORE, "icons": "^2.0.0"}}})
+    needs = {**CORE, "ui": "^1.0.0", "icons": "^3.0.0"}
+    frame.npm("@acme/shop", {"dependencies": needs})
+    assert plan(frame)["heldBack"][0]["reasons"][0]["through"] == ["ui"]
+
+
+def test_a_fitting_copy_goes_beside_an_optional_peer(frame: Work) -> None:
+    meta = {"peerDependenciesMeta": {"frame": {"optional": True}}}
+    frame.npm_package("chart", {"1.0.0": {"peerDependencies": CORE, **meta}, "2.0.0": {}})
+    frame.npm_package("site", {"1.0.0": {"dependencies": {"chart": "~1.0.0"}}})
+    needs = {**CORE, "chart": "^2.0.0", "site": "^1.0.0"}
+    frame.npm("@acme/shop", {"dependencies": needs})
+    assert steps(plan(frame))["@acme/shop"]["bringsAlong"] == ["frame 18.3.0"]
