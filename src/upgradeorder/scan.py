@@ -118,7 +118,11 @@ def members(directory: Path, readers: tuple[Reader, ...], problems: list[Problem
 
 
 def below(directory: Path, pattern: str) -> list[Path]:
-    paths = islice(directory.glob(pattern.strip("/") or "."), MOST_REPOSITORIES)
+    """What a pattern finds below a repository. The repository itself is read anyway."""
+    parts = PurePosixPath(pattern).parts
+    if not parts or ".." in parts or PurePosixPath(pattern).is_absolute():
+        return []
+    paths = islice(directory.glob("/".join(parts)), MOST_REPOSITORIES)
     return sorted(
         path
         for path in paths

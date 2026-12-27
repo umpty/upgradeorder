@@ -10,12 +10,21 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 
 from upgradeorder.attempt import Edit, Goal, Impossible, Possible, Subject, attempt, wished_edits
-from upgradeorder.model import BESIDE, Kind, Package, Release, Repository, Requirement, Wish
+from upgradeorder.model import (
+    BESIDE,
+    Kind,
+    Package,
+    Release,
+    Repository,
+    Requirement,
+    Wish,
+    without_extra,
+)
 from upgradeorder.resolve import Installed, Stuck, resolve
 from upgradeorder.rules.base import Rules
 from upgradeorder.scan import published
 from upgradeorder.solver import Fact, Relation
-from upgradeorder.universe import UNKNOWN, Universe, without_extra
+from upgradeorder.universe import UNKNOWN, Universe
 
 LARGEST_GROUP_TO_SPLIT = 12
 TELLING = frozenset({Relation.NEEDS, Relation.CONFLICTS, Relation.REPLACES})
@@ -136,7 +145,7 @@ class Planner:
         self.goal = self.find_goal()
         self.released: frozenset[str] = frozenset()
         self.linked = frozenset(
-            one.name
+            without_extra(one.name)
             for asked in self.requirements.values()
             for one in asked
             if one.constraint == BESIDE
@@ -149,7 +158,7 @@ class Planner:
             strangers = {
                 one.name
                 for one in asked
-                if one.constraint == BESIDE and one.name not in self.repositories
+                if one.constraint == BESIDE and without_extra(one.name) not in self.repositories
             }
             self.requirements[name] = tuple(one for one in asked if one.name not in strangers)
             doubts[name] = (

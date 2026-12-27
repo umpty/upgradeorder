@@ -4,7 +4,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
-from upgradeorder.model import BESIDE, Kind, Package, Release, Requirement
+from upgradeorder.model import BESIDE, Kind, Package, Release, Requirement, without_extra
 from upgradeorder.rules.base import RuleError, Rules
 from upgradeorder.solver import ABSENT, Fact, Relation, Rule
 
@@ -38,10 +38,6 @@ class Entry:
         if len(self.places) != len(self.versions):
             self.places = {one: place for place, one in enumerate(self.versions, 1)}
         return 1 << self.places[version]
-
-
-def without_extra(name: str) -> str:
-    return name.split("[", 1)[0]
 
 
 class Universe:

@@ -8,10 +8,17 @@ from fnmatch import fnmatchcase
 from functools import partial
 from typing import Protocol
 
-from upgradeorder.model import Kind, Package, Release, Repository, Requirement, newest
+from upgradeorder.model import (
+    Kind,
+    Package,
+    Release,
+    Repository,
+    Requirement,
+    newest,
+    without_extra,
+)
 from upgradeorder.registry.web import WebError
 from upgradeorder.rules.base import RuleError, Rules
-from upgradeorder.universe import without_extra
 
 AT_ONCE = 32
 MOST_PACKAGES = 20_000

@@ -138,6 +138,16 @@ def test_members_outside_the_repository_are_not_read(frame: Work) -> None:
     assert result.returncode == 3
 
 
+@pytest.mark.parametrize(
+    "pattern", [".", "./", "", "/", "!.", "!../../**", "[", "**x", "a\0b", "~"]
+)
+def test_a_strange_member_is_no_accident(frame: Work, pattern: str) -> None:
+    frame.npm("@acme/shop", {"dependencies": CORE, "workspaces": [pattern]})
+    result = frame.plan(to=WISH)
+    assert result.returncode in {0, 3}
+    assert "@acme/shop" in result.stdout
+
+
 def test_node_can_be_the_wish(work: Work) -> None:
     work.npm_package("old", {"1.0.0": {"engines": {"node": "<20"}}})
     work.npm("@acme/a", {"engines": {"node": ">=18 <22"}})

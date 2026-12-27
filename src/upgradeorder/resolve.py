@@ -3,7 +3,7 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from upgradeorder.model import BESIDE, Kind, Requirement
+from upgradeorder.model import BESIDE, Kind, Requirement, without_extra
 from upgradeorder.nested import Tree, pick, refusals
 from upgradeorder.solver import ABSENT, Fact, Relation, Rule, Solver, TooHardError
 from upgradeorder.universe import UNKNOWN, Universe
@@ -239,7 +239,7 @@ def first_rules(universe: Universe, question: Question) -> list[Rule]:
     for name, entry in universe.entries.items():
         if (
             entry.planned
-            and name not in question.released
+            and without_extra(name) not in question.released
             and (name != question.name or universe.rules.nested)
         ):
             fact = Fact(name, entry.planned, name, "", Relation.NOT_RELEASED)

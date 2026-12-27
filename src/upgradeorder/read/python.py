@@ -10,7 +10,7 @@ from dataclasses import replace
 from packaging.requirements import InvalidRequirement
 from packaging.requirements import Requirement as Written
 
-from upgradeorder.model import Kind, Manifest, Release, Requirement
+from upgradeorder.model import BESIDE, Kind, Manifest, Release, Requirement, without_extra
 from upgradeorder.read.values import NothingHereError, ReadError, items, table, text
 from upgradeorder.rules.base import RuleError
 from upgradeorder.rules.python import PythonRules, parse_marker
@@ -55,6 +55,13 @@ class Collected:
         for full in (plain, *(f"{plain}[{normal(one)}]" for one in sorted(extras))):
             self.requirements.append(replace(need, name=full))
 
+    def link(self, name: str) -> None:
+        """A package in the same workspace is used as it is there, whatever its version."""
+        self.requirements = [
+            replace(one, constraint=BESIDE) if without_extra(one.name) == name else one
+            for one in self.requirements
+        ]
+
     def manifest(self, file: str, name: str | None, version: str) -> Manifest:
         return Manifest(
             file=file,
@@ -94,11 +101,13 @@ def parse_pyproject(content: bytes) -> Manifest:
     uv = table(tool, "uv")
     for line in strings(uv, "dev-dependencies"):
         found.add(line, Kind.DEVELOPMENT)
-    if uv.get("sources"):
-        found.doubts += [
-            f"it takes {normal(name)} from another place than the registry"
-            for name in table(uv, "sources")
-        ]
+    sources = table(uv, "sources")
+    for name in sources:
+        source = sources[name]
+        if isinstance(source, dict) and source.get("workspace") is True:
+            found.link(normal(name))
+        else:
+            found.doubts.append(f"it takes {normal(name)} from another place than the registry")
     if uv.get("override-dependencies") or uv.get("constraint-dependencies"):
         found.doubts.append("it overrides versions of dependencies, and that is not looked at")
     version = text(project, "version") or text(poetry, "version") or ""

@@ -17,6 +17,10 @@ class Kind(StrEnum):
     EXTRA = "extra"
 
 
+def without_extra(name: str) -> str:
+    return name.split("[", 1)[0]
+
+
 @dataclass(frozen=True)
 class Requirement:
     name: str

@@ -111,7 +111,7 @@ def test_says_that_it_does_not_know_a_package_without_data(work: Work) -> None:
     result = work.plan()
     assert result.returncode == 3
     assert "Wave" not in result.stdout
-    assert "Not certain\n  acme/shop\n    no data about acme/secret\n" in result.stdout
+    assert "Not certain\n  acme/shop\n    not enough is known about acme/secret\n" in result.stdout
 
 
 def test_without_data_nothing_can_go_for_certain(work: Work) -> None:
@@ -122,7 +122,7 @@ def test_without_data_nothing_can_go_for_certain(work: Work) -> None:
     result = work.run("plan", work.top, "--to", "frame/*:^8.0", environment=empty)
     assert result.returncode == 3
     assert "Wave" not in result.stdout
-    assert "no data about frame/core" in result.stdout
+    assert "not enough is known about frame/core" in result.stdout
     assert "run 'upgradeorder fetch' first" in result.stderr
 
 

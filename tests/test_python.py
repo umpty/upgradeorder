@@ -254,3 +254,37 @@ def test_the_order_of_versions() -> None:
     names = ["1.0.dev1", "1.0a1", "1.0b2", "1.0rc1", "1.0", "1.0.post1", "1.1", "1!0.1"]
     assert RULES.ordered(reversed([*names, "nonsense"])) == names
     assert parse_version("1.0") == parse_version("1.0.0")
+
+
+def test_members_of_a_workspace_use_each_other_as_they_are(django: Work) -> None:
+    root = django.python("acme-ui", project("acme-ui", "django>=4.2,<5"), "v1.0.0")
+    names = [f"example-{number}" for number in range(3)]
+    for name in names:
+        place = root / "examples" / name
+        place.mkdir(parents=True)
+        source = "[tool.uv.sources]\nacme-ui = { workspace = true }\n"
+        (place / "pyproject.toml").write_text(project(name, "acme-ui[fast]") + source)
+    members = "[tool.uv.workspace]\nmembers = ['.', 'examples/*']\n"
+    (root / "pyproject.toml").write_text(project("acme-ui", "django>=4.2,<5") + members)
+    found = plan(django)
+    assert found["notCertain"] == []
+    waves = [[one["repository"] for one in wave["repositories"]] for wave in found["waves"]]
+    assert waves == [["acme-ui"], names]
+
+
+def test_what_depends_on_something_uncertain_says_so(django: Work) -> None:
+    django.python("acme-ui", project("acme-ui", "django>=4.2,<5", "secret>=1"), "v1.0.0")
+    django.python("acme-app", project("acme-app", "django>=4.2,<5", "acme-ui>=1"), "v1.0.0")
+    text = django.plan(to="django:>=5.0,<6").stdout
+    assert "    depends on acme-ui, which is not certain either\n" in text
+
+
+def test_a_release_can_be_asked_for_with_an_extra(django: Work) -> None:
+    more = "[project.optional-dependencies]\nfast = ['django>=4.2,<5']\n"
+    django.python("acme-ui", project("acme-ui", more=more), "v1.0.0")
+    django.python("acme-app", project("acme-app", "django>=4.2,<5", "acme-ui[fast]>=1"))
+    waves = plan(django)["waves"]
+    assert [[one["repository"] for one in wave["repositories"]] for wave in waves] == [
+        ["acme-ui"],
+        ["acme-app"],
+    ]

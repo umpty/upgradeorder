@@ -3,6 +3,7 @@
 from collections.abc import Iterable, Iterator
 
 from upgradeorder.clean import clean
+from upgradeorder.model import without_extra
 from upgradeorder.plan import Blocked, Move, Plan
 from upgradeorder.reasons import Reason, reasons
 from upgradeorder.report import Answer
@@ -94,10 +95,13 @@ def work(move: Move, plan: Plan) -> Iterator[str]:
 def unsure_lines(move: Move, plan: Plan) -> Iterator[str]:
     yield f"  {clean(move.repository.name)}"
     if move.guessed:
-        yield f"    no data about {listed(move.guessed)}"
+        yield f"    not enough is known about {listed(move.guessed)}"
     for doubt in move.doubts:
         yield f"    {clean(doubt)}"
-    if move.edits or move.uses:
+    open_ones = {one.repository.name for one in plan.unsure}
+    if unsettled := sorted({without_extra(one) for one in move.uses} & open_ones):
+        yield f"    depends on {listed(unsettled)}, which is not certain either"
+    if move.edits or move.release:
         yield from (f"    if that fits: {line}" for line in work(move, plan))
 
 
@@ -139,9 +143,12 @@ def left_lines(answer: Answer) -> Iterator[str]:
         yield "Not read"
         for problem in answer.problems:
             yield f"  {clean(problem.where)}: {clean(problem.what)}"
-    notes = [(one.name, note) for one in answer.repositories for note in one.notes]
+    notes: dict[str, list[str]] = {}
+    for one in answer.repositories:
+        for note in one.notes:
+            notes.setdefault(note, []).append(one.name)
     if notes:
         yield ""
         yield "Taken into account"
-        for name, note in notes:
-            yield f"  {clean(name)}: {clean(note)}"
+        for note, names in notes.items():
+            yield f"  {listed(names)}: {clean(note)}"
