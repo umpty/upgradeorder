@@ -1,7 +1,10 @@
 import json
+from pathlib import Path
 
 import pytest
 from tests.work import Json, Work, git
+
+from upgradeorder.scan import below
 
 CORE = {"frame": "^18.0.0"}
 WISH = "frame:^19.0.0"
@@ -291,3 +294,35 @@ def test_an_optional_peer_does_not_stop_a_set(frame: Work) -> None:
     frame.npm_package("form", {"1.0.0": {"dependencies": {"icons": "~1.0.0", "chart": "*"}}})
     frame.npm("@acme/shop", {"dependencies": {**CORE, "form": "^1.0.0"}})
     assert list(steps(plan(frame))) == ["@acme/shop"]
+
+
+def test_what_depends_on_the_order_of_npm_is_not_certain(frame: Work) -> None:
+    """Helper 5 goes to frame 19 at the top, unless another helper would be there before it."""
+    peers = {"peerDependencies": {"frame": "*"}, "dependencies": {"inner": "^1.0.0"}}
+    frame.npm_package("inner", {"1.0.0": {"peerDependencies": CORE}})
+    frame.npm_package("helper", {"5.0.0": peers, "8.0.0": {}})
+    frame.npm_package("b", {"1.0.0": {"dependencies": {"helper": "^5.0.0"}}})
+    frame.npm_package("z", {"1.0.0": {"dependencies": {"helper": "^8.0.0"}}})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "b": "^1.0.0", "z": "^1.0.0"}})
+    doubts = plan(frame)["notCertain"][0]["doubts"]
+    assert doubts == ["whether npm can install it depends on the order in which it puts packages"]
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "b": "^1.0.0"}})
+    assert plan(frame)["heldBack"][0]["repository"] == "@acme/shop"
+
+
+def test_a_tree_without_end_is_not_certain(frame: Work, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("upgradeorder.nested.MOST_COPIES", 5)
+    for number in range(8):
+        needs = {"dependencies": {f"part{number + 1}": "*"}} if number < 7 else {}
+        frame.npm_package(f"part{number}", {"1.0.0": needs})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "part0": "*"}})
+    result = frame.plan(to=WISH)
+    assert (result.returncode, "too many copies to look at" in result.stdout) == (3, True)
+
+
+def test_a_member_behind_a_link_out_of_the_repository_is_not_found(tmp_path: Path) -> None:
+    (tmp_path / "outside" / "private").mkdir(parents=True)
+    (tmp_path / "clone" / "own" / "ui").mkdir(parents=True)
+    (tmp_path / "clone" / "packages").symlink_to(tmp_path / "outside")
+    assert [path.name for path in below(tmp_path / "clone", "*/*")] == ["ui"]
+    assert below(tmp_path / "clone", "packages/private") == []

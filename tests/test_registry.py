@@ -208,3 +208,11 @@ def test_a_proxy_is_asked_for_a_tunnel_and_nothing_else(monkeypatch: pytest.Monk
     assert b"Proxy-Authorization: Basic " + b64encode(b"me:se@cret") in lines[0]
     assert b"private-name" not in b"".join(lines)
     assert "cret" not in str(failed.value)
+
+
+@pytest.mark.parametrize(
+    "address", ["http://example.invalid/x", "file:///etc/passwd", "https:///x"]
+)
+def test_nothing_is_asked_over_an_open_connection(web: Web, address: str) -> None:
+    with pytest.raises(WebError, match="has to start with https"):
+        web.get(address)

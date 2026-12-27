@@ -1,6 +1,7 @@
 """Finds repositories below directories and reads what they say. No code of them runs."""
 
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path, PurePosixPath
@@ -14,6 +15,7 @@ from upgradeorder.rules.base import Rules
 
 SKIPPED = {"node_modules", "vendor", "venv", "__pycache__", "dist", "build"}
 DEEPEST = 4
+AT_ONCE = 8
 MOST_REPOSITORIES = 5000
 MOST_TAGS = 3000
 
@@ -45,27 +47,41 @@ class Scan:
 
 def scan(paths: Iterable[Path], readers: tuple[Reader, ...] = READERS) -> Scan:
     result = Scan()
+    found = list(places(paths, readers, result.problems))
+
+    def read(place: Path) -> Scan:
+        part = Scan()
+        read_directory(place, readers, part)
+        return part
+
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        for part in pool.map(read, found):
+            result.repositories += part.repositories
+            result.problems += part.problems
+    drop_doubles(result)
+    return result
+
+
+def places(
+    paths: Iterable[Path], readers: tuple[Reader, ...], problems: list[Problem]
+) -> Iterator[Path]:
+    """Every repository and every member of one, once."""
     seen: set[Path] = set()
     for path in paths:
         if not path.is_dir():
-            result.problems.append(Problem(str(path), "is not a directory"))
+            problems.append(Problem(str(path), "is not a directory"))
             continue
-        for directory in directories(path, readers, result.problems):
-            resolved = directory.resolve()
-            if resolved in seen:
+        for directory in directories(path, readers, problems):
+            if directory.resolve() in seen:
                 continue
-            seen.add(resolved)
-            for member in members(directory, readers, result.problems):
-                if member.resolve() not in seen:
-                    seen.add(member.resolve())
-                    read_directory(member, readers, result)
+            for place in (*members(directory, readers, problems), directory):
+                if place.resolve() not in seen:
+                    seen.add(place.resolve())
+                    yield place
             if len(seen) > MOST_REPOSITORIES:
                 what = f"has more than {MOST_REPOSITORIES} repositories, the rest was not read"
-                result.problems.append(Problem(str(path), what))
-                return result
-            read_directory(directory, readers, result)
-    drop_doubles(result)
-    return result
+                problems.append(Problem(str(path), what))
+                return
 
 
 def has_manifest(directory: Path, readers: tuple[Reader, ...]) -> bool:

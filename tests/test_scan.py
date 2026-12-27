@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 from tests.work import Json, Work, git
 
+from upgradeorder import git as reader
+
 CORE = {"frame/core": "^7.0"}
 
 
@@ -225,3 +227,16 @@ def test_a_missing_object_is_not_fetched(work: Work, tmp_path: Path) -> None:
     assert "git cannot read it" in result.stdout
     assert result.returncode == 3
     assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the watcher is a shell script")
+def test_a_file_watcher_of_a_clone_does_not_run(work: Work, tmp_path: Path) -> None:
+    place = work.composer("acme/log", CORE, "1.0.0")
+    trace, script = tmp_path / "trace", tmp_path / "watch"
+    script.write_text(f"#!/bin/sh\ntouch '{trace}'\n")
+    script.chmod(0o755)
+    git(place, "config", "core.fsmonitor", str(script))
+    reader.run(place, "status")
+    assert not trace.exists()
+    git(place, "status")
+    assert trace.exists()
