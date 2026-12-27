@@ -62,6 +62,7 @@ class Universe:
         self.expansions: dict[tuple[int, int], list[Rule]] = {}
         self.stand_ins: dict[str, dict[str, list[tuple[str, str]]]] = defaultdict(dict)
         self.stand_in_cache: dict[tuple[str, str | None, bool], dict[int, int]] = {}
+        self.asking: dict[str, dict[int, int]] | None = None
         self.not_understood: set[str] = set()
         self.conditions: dict[tuple[str, str], int] = {}
         self.starts: dict[tuple[str, int, bool], int] = {}
@@ -122,16 +123,27 @@ class Universe:
         return entry.asked
 
     def askers(self, name: str) -> dict[int, int]:
-        """The versions of other packages that ask for a package by its name."""
-        found = {}
+        """The versions of other packages that bring a package to where they are themselves."""
+        if self.asking is None:
+            self.asking = defaultdict(dict)
+            for entry in self.entries.values():
+                for version, release in entry.releases.items():
+                    for other in self.brought(release) if version != entry.planned else ():
+                        known = self.asking[other]
+                        known[entry.index] = known.get(entry.index, 0) | entry.bit(version)
+        found = dict(self.asking.get(name, {}))
         for entry in self.entries.values():
-            asking = 0
-            for version, release in entry.releases.items():
-                if any(one.name == name and not one.optional for one in release.requirements):
-                    asking |= entry.bit(version)
-            if asking:
-                found[entry.index] = asking
+            planned = entry.releases.get(entry.planned) if entry.planned else None
+            if planned and name in self.brought(planned):
+                found[entry.index] = found.get(entry.index, 0) | entry.bit(planned.version)
         return found
+
+    def brought(self, release: Release) -> set[str]:
+        return {
+            one.name
+            for one in release.requirements
+            if not one.optional and (one.kind == Kind.PEER or not self.rules.nested)
+        }
 
     def index_stand_ins(self, name: str, release: Release) -> None:
         for other, constraint in (*release.replaces, *release.provides):

@@ -165,6 +165,10 @@ class PythonWorld:
             versions = ["1.0.0", "1.1.0"][: rng.randint(1, 2)]
             self.published[name] = dict.fromkeys(versions, values)
 
+    def close(self) -> None:
+        self.index.shutdown()
+        self.index.server_close()
+
     def write(self) -> list[str]:
         for name, values in self.files.items():
             place = self.directory / "work" / name

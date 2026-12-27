@@ -118,6 +118,9 @@ class ComposerWorld:
                     if other not in self.files:
                         values.get(part, {}).pop(other, None)
 
+    def close(self) -> None:
+        """Composer reads its packages from a file, so nothing was started."""
+
     def make_local(self, rng: random.Random, name: str) -> None:
         values = local(rng, name)
         for other in LOCALS:

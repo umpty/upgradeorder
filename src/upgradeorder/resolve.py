@@ -55,20 +55,53 @@ def resolve_nested(universe: Universe, question: Question) -> Installed | Stuck:
     answer: Installed | Stuck = Stuck(())
     for more in (own_picks(universe, question), []):
         rules = first_rules(universe, question) + more
+        asked = {need.name for need in question.requirements} | leaves_out
+        settled = set(asked)
         for _ in range(MOST_TURNS):
             chosen = search(universe, question, rules)
             if isinstance(chosen, Stuck):
                 answer = chosen
                 break
+            if unasked := chosen.keys() - reached(universe, chosen, asked):
+                rules += [only_when_asked(universe, name, unasked) for name in sorted(unasked)]
+                continue
             inspector = Inspector(universe, question.released, chosen)
             names = chosen.keys() - leaves_out
             refused = refusals(inspector, names, guess=question.guess)
             if not refused:
                 return installed_nested(inspector, question, chosen, names)
             rules += refused
+            named = {universe.names[index] for rule in refused for index, _ in rule.terms}
+            rules += [only_when_asked(universe, name, {name}) for name in sorted(named - settled)]
+            settled |= named
         else:
             answer = Stuck((), too_hard=True)
     return answer
+
+
+def reached(universe: Universe, chosen: dict[str, str], asked: set[str]) -> set[str]:
+    """What is at the top because the repository or a peer of something at the top asks for it."""
+    found: set[str] = set()
+    waiting = list(asked & chosen.keys())
+    while waiting:
+        name = waiting.pop()
+        if name in found:
+            continue
+        found.add(name)
+        release = universe.entries[name].releases.get(chosen[name])
+        if release:
+            waiting += universe.brought(release) & chosen.keys()
+    return found
+
+
+def only_when_asked(universe: Universe, name: str, group: set[str]) -> Rule:
+    """npm puts nothing at the top by itself, also not packages that only ask for each other."""
+    terms = {universe.entries[name].index: universe.entries[name].present}
+    for index, versions in universe.askers(name).items():
+        if universe.names[index] not in group:
+            asker = universe.entries[universe.names[index]]
+            terms[index] = (asker.present | ABSENT) & ~versions
+    return Rule(tuple(sorted(terms.items())))
 
 
 def own_picks(universe: Universe, question: Question) -> list[Rule]:
@@ -98,7 +131,7 @@ def installed_nested(
     below = Findings()
     for name in names:
         if chosen[name] in universe.entries[name].releases:
-            below.add(inspector.inspect(name, chosen[name], chosen))
+            below.add(inspector.inspect(name, chosen[name], (inspector.top,)))
     taken = picks(universe, question)
     for name in names:
         release = universe.entries[name].releases.get(chosen[name])

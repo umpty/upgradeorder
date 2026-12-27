@@ -8,11 +8,14 @@ import sys
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Protocol
 
 type Json = dict[str, Any]
 type Published = dict[str, dict[str, Json]]
+
+SECONDS = 600
 
 
 def quiet(
@@ -25,6 +28,7 @@ def quiet(
         text=True,
         check=False,
         env=os.environ | (environment or {}),
+        timeout=SECONDS,
     )
 
 
@@ -59,6 +63,9 @@ class World(Protocol):
 
     def possible(self, name: str, released: Published, /) -> Iterator[Json]:
         """The files that a repository could have after changes that it can make by itself."""
+
+    def close(self) -> None:
+        """Stops what the world started."""
 
 
 def make_plan(directory: Path, options: list[str]) -> Json:
@@ -161,8 +168,9 @@ def main(make: Callable[[int, Path], World]) -> int:
         with tempfile.TemporaryDirectory() as directory:
             place = Path(directory).resolve()
             world = make(seed, place)
-            follower = Follower(world, counts)
-            follower.follow(make_plan(place, world.write()))
+            with closing(world):
+                follower = Follower(world, counts)
+                follower.follow(make_plan(place, world.write()))
         for line in follower.wrong:
             failures += 1
             print(f"world {seed}: {line}", flush=True)

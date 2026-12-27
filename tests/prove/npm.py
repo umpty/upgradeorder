@@ -165,6 +165,10 @@ class NpmWorld:
                 for version in versions
             }
 
+    def close(self) -> None:
+        self.registry.shutdown()
+        self.registry.server_close()
+
     def write(self) -> list[str]:
         for name, values in self.files.items():
             place = self.directory / "work" / name.split("/")[1]
