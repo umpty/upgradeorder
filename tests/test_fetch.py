@@ -202,3 +202,33 @@ def test_a_stopped_fetch_keeps_the_old_data(work: Work, registry: Registry) -> N
     assert "it cannot be reached" in error
     assert work.data.read_bytes() == before
     assert list(work.data.parent.glob(".packages*")) == []
+
+
+@pytest.mark.parametrize("option", ["--dry-run", "--yes"])
+def test_a_repository_that_was_not_read_is_named(
+    work: Work, registry: Registry, option: str
+) -> None:
+    registry.add("frame/core", {"version": "7.0.0"})
+    work.composer("acme/log", CORE, "1.0.0")
+    (work.top / "broken").mkdir()
+    (work.top / "broken" / "composer.json").write_text("{")
+    code, _, error = fetch(work, registry, option)
+    assert code == 3
+    assert "broken/composer.json: is not JSON" in error
+
+
+def test_the_plan_tells_how_to_know_more(work: Work, registry: Registry) -> None:
+    registry.add("frame/core", {"version": "7.0.0"}, {"version": "8.0.0"})
+    registry.add("acme/text", {"version": "1.0.0"})
+    work.composer("acme/log", {**CORE, "acme/text": "^1.0", "other/gone": "*"}, "1.0.0")
+    fetch(work, registry, "--yes")
+    arguments = ("plan", work.top, "--data", work.data, "--to", "frame/*:^8.0")
+    text = work.run(*arguments).stdout
+    hint = "same owner as a repository here. Ask for it with: fetch --include acme/text"
+    assert f"not enough is known about acme/text: {hint}\n" in text
+    assert "not enough is known about other/gone: not there\n" in text
+    why = json.loads(work.run(*arguments, "--json").stdout)["plans"][0]["whyNoData"]
+    assert why == {"acme/text": "same owner as a repository here", "other/gone": "not there"}
+    registry.add("other/gone", {"version": "1.0.0"})
+    assert fetch(work, registry, "--yes", "--include", "acme/text")[0] == 0
+    assert "Wave 1: can go now\n  acme/log\n" in work.run(*arguments).stdout

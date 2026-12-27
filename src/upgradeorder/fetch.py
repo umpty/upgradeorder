@@ -24,6 +24,7 @@ AT_ONCE = 32
 MOST_PACKAGES = 20_000
 NOT_THERE = "not there"
 NO_RELEASES = "without releases"
+SAME_OWNER = "same owner as a repository here"
 
 
 class Registry(Protocol):
@@ -78,7 +79,7 @@ def choose_names(
         if any(fnmatchcase(name, pattern) for pattern in exclude):
             names.kept[name] = "excluded"
         elif owner(name) in owners and not any(fnmatchcase(name, one) for one in include):
-            names.kept[name] = "same owner as a repository here"
+            names.kept[name] = SAME_OWNER
         else:
             names.asked.append(name)
     return names

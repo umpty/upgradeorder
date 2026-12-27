@@ -1,8 +1,10 @@
 """Writes plans for people."""
 
+import shlex
 from collections.abc import Iterable, Iterator
 
 from upgradeorder.clean import clean
+from upgradeorder.fetch import SAME_OWNER
 from upgradeorder.model import BESIDE, without_extra
 from upgradeorder.plan import Blocked, Move, Plan
 from upgradeorder.reasons import Reason, reasons
@@ -33,7 +35,7 @@ def plan_lines(plan: Plan, answer: Answer) -> Iterator[str]:
         yield ""
         yield "Not certain"
         for move in plan.unsure:
-            yield from unsure_lines(move, plan)
+            yield from unsure_lines(move, plan, answer)
     if plan.blocked:
         yield ""
         yield "Held back"
@@ -92,10 +94,15 @@ def work(move: Move, plan: Plan) -> Iterator[str]:
         yield f"Composer needs COMPOSER_ROOT_VERSION={move.itself}, others here ask for this one"
 
 
-def unsure_lines(move: Move, plan: Plan) -> Iterator[str]:
+def unsure_lines(move: Move, plan: Plan, answer: Answer) -> Iterator[str]:
     yield f"  {clean(move.repository.name)}"
-    if move.guessed:
-        yield f"    not enough is known about {listed(move.guessed)}"
+    reasons_for: dict[str | None, list[str]] = {}
+    for name in move.guessed:
+        reasons_for.setdefault(answer.why_unknown(plan.ecosystem, name), []).append(name)
+    for why, names in reasons_for.items():
+        hint = f". Ask for it with: fetch --include {shlex.quote(names[0])}"
+        ending = f": {clean(why)}{clean(hint) if why == SAME_OWNER else ''}" if why else ""
+        yield f"    not enough is known about {listed(names)}{ending}"
     for doubt in move.doubts:
         yield f"    {clean(doubt)}"
     open_ones = {one.repository.name for one in plan.unsure}

@@ -138,10 +138,14 @@ def read(options: argparse.Namespace) -> Scan:
     readers = [one for one in READERS if options.only in {None, one.ecosystem}]
     found = scan(options.paths, tuple(readers))
     if not found.repositories:
-        for problem in found.problems:
-            sys.stderr.write(f"{PROGRAM}: {clean(problem.where)}: {clean(problem.what)}\n")
+        tell_problems(found)
         raise StopError("no repository was found that can be read")
     return found
+
+
+def tell_problems(found: Scan) -> None:
+    for problem in found.problems:
+        sys.stderr.write(f"{PROGRAM}: {clean(problem.where)}: {clean(problem.what)}\n")
 
 
 def run_fetch(options: argparse.Namespace) -> int:
@@ -170,8 +174,9 @@ def fetch(options: argparse.Namespace, web: Web) -> int:
     for registry in registries:
         print_lines(name_lines(names[registry.ecosystem], registry.address))
     sys.stdout.flush()
+    tell_problems(found)
     if options.dry_run or not any(one.asked for one in names.values()):
-        return DONE
+        return NOT_CERTAIN if found.problems else DONE
     if not options.yes and not agreed():
         raise StopError("nothing was sent. Use --yes to go on without a question", WRONG_USAGE)
     known = Known(now())
@@ -246,6 +251,7 @@ def run_plan(options: argparse.Namespace) -> int:
         tuple(plans),
         tuple(found.problems),
         tuple(found.repositories),
+        known.missing if known else {},
     )
     if options.json:
         sys.stdout.write(json.dumps(document(answer), indent=2) + "\n")

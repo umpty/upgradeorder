@@ -1,10 +1,10 @@
 """Turns plans into one document for programs."""
 
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 
 from upgradeorder.clean import clean
-from upgradeorder.model import Problem, Repository
+from upgradeorder.model import Problem, Repository, without_extra
 from upgradeorder.plan import Blocked, Move, Plan
 from upgradeorder.reasons import reasons
 
@@ -20,6 +20,10 @@ class Answer:
     plans: tuple[Plan, ...]
     problems: tuple[Problem, ...]
     repositories: tuple[Repository, ...]
+    missing: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+
+    def why_unknown(self, ecosystem: str, name: str) -> str | None:
+        return self.missing.get(ecosystem, {}).get(without_extra(name))
 
     @property
     def is_complete(self) -> bool:
@@ -32,7 +36,7 @@ def document(answer: Answer) -> dict[str, object]:
         "wishes": list(answer.wishes),
         "packagesFrom": answer.date,
         "complete": answer.is_complete,
-        "plans": [plan_document(plan) for plan in answer.plans],
+        "plans": [plan_document(plan, answer) for plan in answer.plans],
         "notRead": [
             {"path": clean(problem.where), "reason": clean(problem.what)}
             for problem in answer.problems
@@ -55,7 +59,7 @@ def identity(repository: Repository) -> dict[str, object]:
     }
 
 
-def plan_document(plan: Plan) -> dict[str, object]:
+def plan_document(plan: Plan, answer: Answer) -> dict[str, object]:
     return {
         "ecosystem": plan.ecosystem,
         "wish": clean(str(plan.wish)),
@@ -66,6 +70,11 @@ def plan_document(plan: Plan) -> dict[str, object]:
             for number, wave in enumerate(plan.waves, 1)
         ],
         "notCertain": [move_document(move) for move in plan.unsure],
+        "whyNoData": {
+            clean(name): clean(why)
+            for name in sorted({name for move in plan.unsure for name in move.guessed})
+            if (why := answer.why_unknown(plan.ecosystem, name))
+        },
         "heldBack": [blocked_document(blocked) for blocked in plan.blocked],
         "notAffected": [identity(one) for one in plan.unaffected],
     }

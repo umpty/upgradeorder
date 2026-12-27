@@ -25,6 +25,7 @@ A repository always has the fields `repository`, `path`, `ecosystem` (`composer`
 | `withoutWishedVersion` | The ones among them that have no such version and are left alone |
 | `waves` | Objects with `wave`, counted from 1, and `repositories`, a list of steps |
 | `notCertain` | Steps for which something is not known. The changes are what would be done if it fits |
+| `whyNoData` | For packages in `noDataAbout` below: why `fetch` has nothing about them, when it tried or left them out |
 | `heldBack` | See below |
 | `notAffected` | Repositories |
 
