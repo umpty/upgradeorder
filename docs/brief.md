@@ -58,13 +58,15 @@ Python: the users are developers, the work is glue between the formats of three 
 
 ## Budgets
 
-On the reference machine, an Apple M4 Max. `make bench` measures them.
+`make bench` measures them, also in every pull request.
 
 | Budget | Target | Measured by |
 |---|---|---|
 | Start, median of `--version` | under 200 ms | `tests/bench.py` |
 | A plan for 50 repositories over 300 packages | under 10 s | `tests/bench.py` |
 | Memory of that plan | under 500 MB | `tests/bench.py` |
+
+Measured on a Linux worker of GitHub on 2026-12-27: 142 ms, 7.0 s and 62 MB.
 
 ## Entry points
 

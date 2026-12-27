@@ -36,5 +36,5 @@ requires = ["uv_build==0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv]
-required-version = ">=0.14.0"
+required-version = ">=0.13.7"
 exclude-newer = "7 days"
