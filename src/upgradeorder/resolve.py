@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from upgradeorder.model import BESIDE, Kind, Requirement, without_extra
 from upgradeorder.nested import Tree, pick, refusals
-from upgradeorder.solver import ABSENT, Fact, Relation, Rule, Solver, TooHardError
+from upgradeorder.solver import ABSENT, Fact, Relation, Rule, Solver, TooHardError, bits
 from upgradeorder.universe import UNKNOWN, Universe
 
 ROOT = ""
@@ -148,13 +148,16 @@ def installed_nested(tree: Tree, question: Question, names: set[str]) -> Install
 
 
 def resolve_flat(universe: Universe, question: Question) -> Installed | Stuck:
-    """A stand-in for another package only counts when something asks for it by name.
+    """A stand-in for another package only counts when Composer comes across it by its name."""
 
-    Composer looks at packages that are asked for, and never adds one because it would fit.
-    """
+    known: dict[str, int] = {}
 
     def review(chosen: dict[str, str]) -> list[Rule]:
-        return [asked_rule(universe, name) for name in find_unasked(universe, question, chosen)]
+        if chosen.keys() <= asked_by_chosen(universe, question, chosen):
+            return []
+        if not known:
+            known.update(loaded(universe, question))
+        return not_loaded(universe, question, chosen, known)
 
     chosen = search(universe, question, first_rules(universe, question), review)
     if isinstance(chosen, Stuck):
@@ -208,17 +211,6 @@ def named(universe: Universe, solution: dict[int, int]) -> dict[str, str]:
         universe.names[index]: universe.entries[universe.names[index]].versions[place - 1]
         for index, place in solution.items()
     }
-
-
-def asked_rule(universe: Universe, name: str) -> Rule:
-    entry = universe.entries[name]
-    terms = {entry.index: entry.present}
-    for other, versions in universe.askers(name).items():
-        if other != entry.index:
-            asker = universe.entries[universe.names[other]]
-            terms[other] = (asker.present | ABSENT) & ~versions
-    fact = Fact(ROOT, "", name, "", Relation.NOT_ASKED)
-    return Rule(tuple(sorted(terms.items())), fact)
 
 
 def start(universe: Universe, question: Question, name: str) -> int:
@@ -284,11 +276,50 @@ def above(universe: Universe, requirement: Requirement) -> int:
     )
 
 
-def find_unasked(universe: Universe, question: Question, chosen: dict[str, str]) -> tuple[str, ...]:
-    asked = {requirement.name for requirement in question.requirements}
+def asked_by_chosen(universe: Universe, question: Question, chosen: dict[str, str]) -> set[str]:
+    asked = {need.name for need in question.requirements}
     asked |= {question.name, universe.rules.runtime}
     for name, version in chosen.items():
         release = universe.entries[name].releases.get(version)
         if release and name != question.name:
-            asked.update(one.name for one in release.requirements if not one.optional)
-    return tuple(sorted(chosen.keys() - asked))
+            asked |= universe.brought(release)
+    return asked
+
+
+def loaded(universe: Universe, question: Question) -> dict[str, int]:
+    """The versions that Composer looks at: what the repository allows, and what any of those asks.
+
+    So a package can stand in for another one because a version that is not installed mentions it.
+    """
+    found: dict[str, int] = {}
+    waiting = []
+    for place, need in enumerate(question.requirements):
+        later = above(universe, need) if place in question.raised else 0
+        waiting.append((need.name, universe.mask(need.name, need.constraint) | later))
+    while waiting:
+        name, asked = waiting.pop()
+        entry = universe.entries[name]
+        if name not in question.released:
+            asked &= ~universe.planned_bit(name)
+        new = asked & start(universe, question, name) & ~ABSENT & ~found.get(name, 0)
+        found[name] = found.get(name, 0) | new
+        for place in bits(new):
+            release = entry.releases.get(entry.versions[place - 1])
+            waiting += [
+                (need.name, universe.mask(need.name, need.constraint))
+                for need in (release.requirements if release else ())
+            ]
+    return found
+
+
+def not_loaded(
+    universe: Universe, question: Question, chosen: dict[str, str], known: dict[str, int]
+) -> list[Rule]:
+    rules = []
+    for name in sorted(chosen.keys() - {question.name, universe.rules.runtime}):
+        entry = universe.entries[name]
+        others = entry.present & ~known.get(name, 0)
+        if entry.bit(chosen[name]) & others:
+            fact = Fact(ROOT, "", name, "", Relation.NOT_ASKED)
+            rules.append(Rule(((entry.index, others),), fact))
+    return rules

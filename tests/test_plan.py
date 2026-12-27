@@ -259,3 +259,15 @@ def test_a_package_that_is_replaced_by_another_one_can_be_the_way_out(work: Work
     work.composer("acme/shop", {**CORE, "other/cache": "^1.0", "other/all": "*"})
     changes = steps(work.answer())["acme/shop"]["changes"]
     assert ("other/cache", "^1.0 || ^3.0") in [(one["package"], one["to"]) for one in changes]
+
+
+def test_a_package_can_stand_in_when_a_version_that_is_not_installed_names_it(work: Work) -> None:
+    work.frame()
+    work.package("other/pdf", {"1.0.0": {"provide": {"virtual/log": "1.0"}}})
+    old = {"require": {"other/pdf": "^1.0", "frame/core": "^7.0"}}
+    work.package("other/help", {"1.0.0": old, "2.0.0": {}})
+    needs = {"virtual/log": "^1.0", "other/help": "^1.0 || ^2.0"}
+    work.composer("acme/log", {**CORE, **needs}, "1.0.0")
+    assert work.waves() == [["acme/log"]]
+    work.package("other/help", {"1.0.0": {}, "2.0.0": {}})
+    assert work.waves() == []
