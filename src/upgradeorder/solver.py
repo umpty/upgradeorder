@@ -29,6 +29,7 @@ class Rule:
     terms: tuple[tuple[int, int], ...]
     fact: Fact | None = None
     causes: tuple[Rule, Rule] | None = None
+    first: int | None = None
 
     def facts(self) -> list[Fact]:
         found: dict[Fact, None] = {}
@@ -65,24 +66,29 @@ class Solver:
     expand: Callable[[int, int], Iterable[Rule]]
     limit: int = 200_000
     domains: list[int] = field(default_factory=list)
-    rising: list[bool] = field(default_factory=list)
-    rank: list[int] = field(default_factory=list)
+    preferred: list[int] = field(default_factory=list)
     history: list[list[int]] = field(default_factory=list)
     initial: list[int] = field(default_factory=list)
     rules: list[list[Rule]] = field(default_factory=list)
     trail: list[Assignment] = field(default_factory=list)
-    everything: dict[Rule, None] = field(default_factory=dict)
+    everything: dict[Rule, list[int]] = field(default_factory=dict)
     settled: int = 0
     active: dict[tuple[int, int], int] = field(default_factory=dict)
+    open: dict[int, None] = field(default_factory=dict)
+    first: list[int] = field(default_factory=list)
     level: int = 0
     steps: int = 0
 
-    def add_variable(self, domain: int, *, rising: bool = False, rank: int = 1) -> int:
-        """Adds a package that can take the versions of the domain."""
+    def add_variable(self, domain: int, *, preferred: int = -1, first: bool = False) -> int:
+        """Adds a package that can take the versions of the domain.
+
+        The newest of the preferred versions is tried first, and after those the oldest one.
+        """
         self.domains.append(domain)
         self.initial.append(self.domains[-1])
-        self.rising.append(rising)
-        self.rank.append(rank)
+        self.preferred.append(preferred)
+        if first:
+            self.first.append(len(self.domains) - 1)
         self.history.append([])
         self.rules.append([])
         return len(self.domains) - 1
@@ -90,8 +96,9 @@ class Solver:
     def add_rule(self, rule: Rule) -> None:
         if rule in self.everything:
             return
-        self.everything[rule] = None
-        for variable, _ in rule.terms:
+        watched = sorted(rule.terms, key=lambda term: self.satisfier(*term), reverse=True)[:2]
+        self.everything[rule] = [variable for variable, _ in watched]
+        for variable in self.everything[rule]:
             self.rules[variable].append(rule)
 
     def solve(self, rules: Iterable[Rule]) -> dict[int, int] | Rule:
@@ -113,7 +120,8 @@ class Solver:
 
     def choose(self, variable: int, allowed: int) -> Rule | None:
         self.level += 1
-        picked = allowed & -allowed if self.rising[variable] else 1 << (allowed.bit_length() - 1)
+        preferred = allowed & self.preferred[variable]
+        picked = 1 << (preferred.bit_length() - 1) if preferred else allowed & -allowed
         self.assign(variable, picked, None)
         return self.propagate(variable)
 
@@ -164,9 +172,17 @@ class Solver:
         return open_variable
 
     def assign(self, variable: int, domain: int, reason: Rule | None) -> None:
-        self.domains[variable] = domain
+        self.set_domain(variable, domain)
         self.history[variable].append(len(self.trail))
         self.trail.append(Assignment(variable, domain, self.level, reason))
+
+    def set_domain(self, variable: int, domain: int) -> None:
+        """Keeps track of the packages that are needed in a version that is still to be chosen."""
+        self.domains[variable] = domain
+        if domain & ABSENT or not domain & (domain - 1):
+            self.open.pop(variable, None)
+        else:
+            self.open[variable] = None
 
     def propagate(self, variable: int) -> Rule | None:
         waiting = [variable]
@@ -174,24 +190,43 @@ class Solver:
             self.steps += 1
             if self.steps > self.limit:
                 raise TooHardError
-            for rule in self.rules[waiting.pop()]:
+            variable = waiting.pop()
+            rules, self.rules[variable] = self.rules[variable], []
+            for place, rule in enumerate(rules):
+                if self.watches_another(rule, variable):
+                    continue
+                self.rules[variable].append(rule)
                 changed = self.check(rule)
                 if changed is None:
                     continue
                 if changed < 0:
+                    self.rules[variable] += rules[place + 1 :]
                     return rule
                 waiting.append(changed)
         return None
 
+    def watches_another(self, rule: Rule, variable: int) -> bool:
+        """A rule only matters when all but one of its terms hold, so two of them are watched.
+
+        When a watched term holds, another one that does not hold yet takes its place.
+        """
+        watched = self.everything[rule]
+        for other, versions in rule.terms:
+            if other in watched:
+                if other == variable and self.domains[other] & ~versions:
+                    return False
+            elif self.domains[other] & ~versions:
+                watched[watched.index(variable)] = other
+                self.rules[other].append(rule)
+                return True
+        return False
+
     def next_required(self) -> tuple[int, int] | None:
-        best = None
-        for variable, domain in enumerate(self.domains):
-            if domain & ABSENT or not domain & (domain - 1):
-                continue
-            order = (self.rank[variable], domain.bit_count(), variable)
-            if best is None or order < best[0]:
-                best = (order, variable, domain)
-        return best and (best[1], best[2])
+        """The package that was needed first, after the ones that everything depends on."""
+        if not self.open:
+            return None
+        variable = next((one for one in self.first if one in self.open), next(iter(self.open)))
+        return variable, self.domains[variable]
 
     def next_alternative(self) -> tuple[int, int] | None:
         """A rule that breaks when every open package stays absent needs one of them."""
@@ -205,7 +240,7 @@ class Solver:
             domain = self.domains[variable]
             if not (domain & ABSENT or domain) & versions:
                 return None
-            if choice is None and domain & ~versions:
+            if domain & ~versions and (choice is None or variable == rule.first):
                 choice = (variable, domain & ~versions)
         return choice
 
@@ -217,11 +252,16 @@ class Solver:
         }
 
     def satisfier(self, variable: int, versions: int) -> int:
-        """The first moment at which the variable was inside these versions."""
+        """The first moment at which the variable was inside these versions, if there was one."""
         if not self.initial[variable] & ~versions:
             return -1
         return next(
-            moment for moment in self.history[variable] if not self.trail[moment].domain & ~versions
+            (
+                moment
+                for moment in self.history[variable]
+                if not self.trail[moment].domain & ~versions
+            ),
+            len(self.trail),
         )
 
     def learn(self, conflict: Rule) -> tuple[Rule, bool]:
@@ -267,9 +307,8 @@ class Solver:
             variable = self.trail.pop().variable
             moments = self.history[variable]
             moments.pop()
-            self.domains[variable] = (
-                self.trail[moments[-1]].domain if moments else self.initial[variable]
-            )
+            before = self.trail[moments[-1]].domain if moments else self.initial[variable]
+            self.set_domain(variable, before)
         self.level = level
         self.settled = 0
         self.active = {key: since for key, since in self.active.items() if since <= level}

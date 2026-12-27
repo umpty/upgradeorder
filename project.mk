@@ -1,7 +1,7 @@
 WORLDS ?= 20
 SEED ?= 0
 
-.PHONY: prove prove-rules prove-composer prove-npm prove-python
+.PHONY: bench prove prove-rules prove-composer prove-npm prove-python
 
 prove: prove-rules prove-composer prove-npm prove-python
 
@@ -16,3 +16,6 @@ prove-npm:
 
 prove-python:
 	uv run python -m tests.prove.python --worlds $(WORLDS) --seed $(SEED)
+
+bench:
+	uv run python -m tests.bench

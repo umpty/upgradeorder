@@ -1,5 +1,7 @@
 """Follows random plans with the real npm, against a registry on this machine."""
 
+import base64
+import hashlib
 import json
 import random
 import sys
@@ -10,7 +12,7 @@ from itertools import islice, product
 from pathlib import Path
 from typing import override
 
-from tests.prove.follow import BROKEN, Json, Published, copied, git, main, quiet
+from tests.prove.follow import Json, Published, copied, git, main, quiet
 
 from upgradeorder.known import Known, save
 from upgradeorder.model import Package
@@ -47,10 +49,7 @@ class Answers(BaseHTTPRequestHandler):
                 | {
                     "name": name,
                     "version": number,
-                    "dist": {
-                        "tarball": f"http://127.0.0.1/{number}.tgz",
-                        "integrity": "sha512-AA==",
-                    },
+                    "dist": distribution(name, number),
                 }
                 for number, values in versions.items()
             }
@@ -65,6 +64,13 @@ class Answers(BaseHTTPRequestHandler):
     @override
     def log_message(self, format: str, *args: object) -> None:
         pass
+
+
+def distribution(name: str, version: str) -> Json:
+    """npm takes two packages for the same when their checksums are."""
+    digest = hashlib.sha512(f"{name}@{version}".encode()).digest()
+    integrity = f"sha512-{base64.b64encode(digest).decode()}"
+    return {"tarball": f"http://127.0.0.1/{name}/{version}.tgz", "integrity": integrity}
 
 
 def caret(rng: random.Random, majors: list[int]) -> str:
@@ -231,7 +237,7 @@ class NpmWorld:
             return result.stdout + result.stderr
         # npm can say that it is done and leave out what did not fit.
         listed = quiet(["npm", "ls", "--all", "--package-lock-only"], place)
-        return BROKEN + listed.stdout if listed.returncode else None
+        return listed.stdout + listed.stderr if listed.returncode else None
 
     def possible(self, name: str, released: Published) -> Iterator[Json]:
         """npm does not search, so every combination of direct dependencies is tried."""

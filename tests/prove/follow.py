@@ -13,7 +13,6 @@ from typing import Any, Protocol
 
 type Json = dict[str, Any]
 type Published = dict[str, dict[str, Json]]
-BROKEN = "installed with a dependency that is missing or does not fit: "
 
 
 def quiet(
@@ -110,9 +109,7 @@ class Follower:
         available = self.released | group
         self.counts["goes"] += 1
         said = self.world.refusal(name, self.after(step, step["changes"]), available, step)
-        if said and said.startswith(BROKEN):
-            self.counts["goes, but npm leaves something out"] += 1
-        elif said:
+        if said:
             self.wrong.append(f"{name} cannot go in wave {wave}: {said}")
         if group:
             self.counts["together"] += 1
@@ -141,7 +138,7 @@ class Follower:
             )
             for runtime in self.world.runtimes
         ]
-        return any(one is None or one.startswith(BROKEN) for one in said)
+        return None in said
 
     def can_go(self, step: Json, released: Published) -> bool:
         """Tries every version of the language with every change that is possible."""

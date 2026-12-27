@@ -115,6 +115,10 @@ def attempt(
             return Impossible(result.facts, result.too_hard)
         raised |= more
         result = resolve(universe, replace(base, raised=raised))
+    raised -= {place for place in raised if fits_today(universe, asked[place], result.versions)}
+    result = resolve(universe, replace(base, raised=raised))
+    if isinstance(result, Stuck):
+        return Impossible(result.facts, too_hard=True)
     for place in sorted(raised, reverse=True):
         smaller = resolve(universe, replace(base, raised=raised - {place}))
         if isinstance(smaller, Installed):
@@ -135,6 +139,14 @@ def attempt(
         final,
         result,
     )
+
+
+def fits_today(universe: Universe, need: Requirement, versions: Mapping[str, str]) -> bool:
+    entry = universe.entries[need.name]
+    found = versions.get(need.name)
+    if found is None:
+        return False
+    return bool(universe.mask(need.name, need.constraint) & entry.bit(found))
 
 
 def raised_constraint(universe: Universe, need: Requirement, versions: Mapping[str, str]) -> str:

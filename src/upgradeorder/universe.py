@@ -21,6 +21,7 @@ class Entry:
     known: bool
     planned: str | None
     latest: str | None = None
+    places: dict[str, int] = field(default_factory=dict)
     unread: set[str] = field(default_factory=set)
     extras: list[str] = field(default_factory=list)
     stabilities: list[int] = field(default_factory=list)
@@ -34,7 +35,9 @@ class Entry:
         return (1 << (len(self.versions) + 1)) - 2
 
     def bit(self, version: str) -> int:
-        return 1 << (self.versions.index(version) + 1)
+        if len(self.places) != len(self.versions):
+            self.places = {one: place for place, one in enumerate(self.versions, 1)}
+        return 1 << self.places[version]
 
 
 def without_extra(name: str) -> str:
@@ -58,6 +61,7 @@ class Universe:
         self.masks: dict[tuple[str, str], int] = {}
         self.expansions: dict[tuple[int, int], list[Rule]] = {}
         self.stand_ins: dict[str, dict[str, list[tuple[str, str]]]] = defaultdict(dict)
+        self.stand_in_cache: dict[tuple[str, str | None, bool], dict[int, int]] = {}
         self.not_understood: set[str] = set()
         self.conditions: dict[tuple[str, str], int] = {}
         self.starts: dict[tuple[str, int, bool], int] = {}
@@ -252,6 +256,14 @@ class Universe:
         self, name: str, constraint: str | None, *, later: bool = False
     ) -> dict[int, int]:
         """The versions of other packages that replace or provide a package."""
+        if name not in self.stand_ins:
+            return {}
+        key = (name, constraint, later)
+        if key not in self.stand_in_cache:
+            self.stand_in_cache[key] = self.find_stand_ins(name, constraint, later=later)
+        return self.stand_in_cache[key]
+
+    def find_stand_ins(self, name: str, constraint: str | None, *, later: bool) -> dict[int, int]:
         found = {}
         for other, pairs in self.stand_ins.get(name, {}).items():
             entry = self.entries[other]
@@ -272,6 +284,8 @@ class Universe:
 
     def overlap(self, first: str, second: str) -> bool:
         try:
+            if self.rules.readable(first):
+                return self.rules.allows(second, first)
             return self.rules.overlaps(first, second)
         except RuleError:
             return False
@@ -323,7 +337,7 @@ class Universe:
                 combined[other] = combined.get(other, -1) & left
         if not all(combined.values()):
             return None
-        return Rule(tuple(sorted(combined.items())), fact)
+        return Rule(tuple(sorted(combined.items())), fact, first=entry.index)
 
     def expand(self, index: int, place: int) -> list[Rule]:
         """Everything that one version of a package asks for."""

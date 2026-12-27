@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 
-from upgradeorder.attempt import Edit, Goal, Impossible, Possible, Subject, attempt
+from upgradeorder.attempt import Edit, Goal, Impossible, Possible, Subject, attempt, wished_edits
 from upgradeorder.model import BESIDE, Kind, Package, Release, Repository, Requirement, Wish
 from upgradeorder.resolve import NOT_ASKED, Installed, Stuck, resolve
 from upgradeorder.rules.base import Rules
@@ -481,9 +481,10 @@ class Planner:
         return now != set(last.requirements) and not self.last_release_will_do(name, last, released)
 
     def last_release_will_do(self, name: str, last: Release, released: frozenset[str]) -> bool:
-        subject = replace(self.subject(name, self.goal), requirements=last.requirements)
-        result = attempt(subject, released)
-        return isinstance(result, Possible) and not result.edits
+        if wished_edits(self.universe, last.requirements, self.goal):
+            return False
+        question = self.subject(name, self.goal).question(last.requirements, released, guess=False)
+        return isinstance(resolve(self.universe, question), Installed)
 
     def lowered(
         self, before: Installed | Stuck, versions: dict[str, str]

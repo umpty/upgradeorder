@@ -65,7 +65,7 @@ def test_agrees_with_trying_everything(seed: int) -> None:
                     lazy.setdefault((name, value), []).append(rule)
         solver = Solver(partial(rules_of, lazy))
         for size in sizes:
-            solver.add_variable((1 << (size + 1)) - 1, rising=rng.random() < 0.3)
+            solver.add_variable((1 << (size + 1)) - 1, preferred=rng.choice([-1, 0, 0b10]))
         result = solver.solve(first)
         possible = brute_force(sizes, rules)
         if isinstance(result, Rule):

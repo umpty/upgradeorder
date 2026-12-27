@@ -149,13 +149,15 @@ def search(universe: Universe, question: Question, rules: list[Rule]) -> dict[st
             else universe.expand(index, place)
         )
     )
+    raised = {
+        question.requirements[place].name: question.requirements[place].constraint
+        for place in question.raised
+    }
     for name, entry in universe.entries.items():
         runtime = name == universe.rules.runtime
+        now = universe.mask(name, raised[name]) if name in raised else -1
         solver.add_variable(
-            start(universe, question, name),
-            rising=runtime
-            or any(question.requirements[place].name == name for place in question.raised),
-            rank=0 if runtime else 1,
+            start(universe, question, name), preferred=0 if runtime else now, first=runtime
         )
         if entry.index != len(solver.domains) - 1:
             raise AssertionError("the packages are out of order")
