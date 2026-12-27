@@ -193,6 +193,8 @@ def search(
     for name, entry in universe.entries.items():
         runtime = name == universe.rules.runtime
         now = universe.mask(name, raised[name]) if name in raised else -1
+        if universe.rules.falls_back:
+            now &= universe.finished(name)
         solver.add_variable(
             start(universe, question, name), preferred=0 if runtime else now, first=runtime
         )

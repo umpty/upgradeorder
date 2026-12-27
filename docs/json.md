@@ -50,7 +50,7 @@ A repository always has the fields `repository`, `path`, `ecosystem` (`composer`
 | `oldestRuntimeAllowed` | The oldest version of the language that the files allow. It can be older than `runtime` |
 | `refusedOnOldest` | True when it certainly has no solution there. uv refuses the plan until `requires-python` is raised |
 | `onlyElsewhere` | `package` and `systems`: what is only installed on another system, and was not looked at |
-| `unfinished` | `package` and `version`: a trial version of a wished package, because nothing else fits |
+| `unfinished` | `package` and `version`: a trial version, which uv takes when the finished ones do not work out |
 | `rootVersion` | What Composer needs in `COMPOSER_ROOT_VERSION`, or null |
 | `versions` | One complete set of versions with which it can be installed |
 | `noDataAbout` | Packages of which not enough is known |

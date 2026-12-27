@@ -107,7 +107,7 @@ def conditions(move: Move, plan: Plan) -> Iterator[str]:
     if move.extensions:
         yield f"needs {listed(move.extensions)} on the machine, and did not before"
     for name, found in move.unfinished:
-        yield f"takes {clean(name)} {found}, which is not finished: nothing else fits"
+        yield f"takes {clean(name)} {found}, which is not finished: no other works"
     for name, older, wanted in move.behind:
         yield f"npm can stay on {clean(name)} {older} with this range, {clean(wanted)} alone cannot"
     for name, version, taken in move.held:

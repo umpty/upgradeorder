@@ -51,7 +51,7 @@ def refusal(index: Index, asked: Needs, minor: int) -> str | None:
         write(Path(directory), asked, f"==3.{minor}.*", settings)
         address = f"http://127.0.0.1:{index.server_port}/simple"
         command = ["uv", "lock", "--no-cache", "--quiet", "--index-url", address]
-        result = quiet(command, Path(directory))
+        result = quiet(command, Path(directory), {"UV_LOCKED": "0", "UV_FROZEN": "0"})
     return result.stderr if result.returncode else None
 
 

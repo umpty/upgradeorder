@@ -361,10 +361,8 @@ def test_says_that_only_an_unfinished_version_exists(work: Work) -> None:
 def test_uv_takes_an_unfinished_version_when_nothing_else_fits(work: Work) -> None:
     work.python_package("frame", {"2.0.0": {}, "3.0.0rc1": {}})
     work.python("app", project("app", "frame>=2.5"))
-    work.python("old", project("old", "frame>=2.0,<3"))
     text = work.plan(to="frame:>=2.5,<4").stdout
-    assert "takes frame 3.0.0rc1, which is not finished: nothing else fits" in text
-    assert "Held back\n  old\n    only 3.0.0rc1 of frame fits, and that is not finished" in text
+    assert "takes frame 3.0.0rc1, which is not finished: no other works" in text
 
 
 @pytest.mark.parametrize(

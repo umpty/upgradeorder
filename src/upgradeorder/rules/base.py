@@ -23,6 +23,7 @@ class Rules(Protocol):
     pins: tuple[str, ...]
     nested: bool
     falls_back: bool
+    """Whether an unfinished version is taken when the finished ones do not work out."""
 
     def readable(self, version: str) -> bool:
         """Tells whether the package manager accepts this as a version."""

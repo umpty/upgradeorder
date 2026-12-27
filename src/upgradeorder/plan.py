@@ -584,7 +584,7 @@ class Planner:
             unfinished=tuple(
                 (one, version)
                 for one, version in sorted(versions.items())
-                if one in self.goal.targets and self.is_unfinished(one, version)
+                if self.rules.falls_back and self.is_unfinished(one, version)
             ),
         )
 

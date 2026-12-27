@@ -167,7 +167,7 @@ class PythonWorld:
             self.published[name] = dict.fromkeys(versions, values)
 
     def surprise(self, _name: str, _values: Json, _released: Published, _step: Json) -> None:
-        """uv takes the newest versions by itself."""
+        """The wish is given to uv as a limit, as the README tells to do."""
 
     def close(self) -> None:
         self.index.shutdown()

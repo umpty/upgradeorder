@@ -16,6 +16,7 @@ ADDRESS = "https://pypi.org"
 SIMPLE = "application/vnd.pypi.simple.v1+json"
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 RULES = PythonRules()
+MOST_TRIALS = 3
 
 
 @dataclass(frozen=True)
@@ -36,13 +37,14 @@ class PyPI:
             files = items(answer, "files")
         except ReadError as error:
             raise WebError(f"the answer about {name} {error}") from error
-        return Package(name, unread=RULES.ordered(versions), raw=pythons(files))
+        return Package(name, unread=without_old_trials(versions), raw=pythons(files))
 
     def choose(self, package: Package, versions: list[str]) -> list[str]:
         """Also the newest version for every range of Python, because older ones need those."""
         chosen = {*choose(versions, RULES.stability)}
         newest = {package.raw.get(one): one for one in versions if RULES.stability(one)}
         chosen |= {one for python, one in newest.items() if python is not None}
+        chosen |= {one for one in versions if not RULES.stability(one)}
         return [one for one in versions if one in chosen]
 
     def needs(self, package: Package, version: str) -> Release | None:
@@ -56,6 +58,14 @@ class PyPI:
             return Release(version, found.requirements, deprecated=is_withdrawn(answer, info))
         except ReadError, WebError:
             return None
+
+
+def without_old_trials(versions: list[str]) -> list[str]:
+    """The versions in order. Of the unfinished ones only the last that nothing came after."""
+    ordered = RULES.ordered(versions)
+    last = max((place for place, one in enumerate(ordered) if RULES.stability(one)), default=-1)
+    finished = [one for one in ordered[: last + 1] if RULES.stability(one)]
+    return finished + ordered[last + 1 :][-MOST_TRIALS:]
 
 
 def pythons(files: list[object]) -> dict[str, object]:

@@ -206,13 +206,8 @@ class Universe:
         return self.masks[key]
 
     def fitting(self, entry: Entry, constraint: str) -> int:
-        """An unfinished version only counts by itself when there is nothing else."""
-        allowed = self.versions_for(entry, constraint, unfinished=not any(entry.stabilities))
-        if not allowed and self.rules.falls_back:
-            return self.versions_for(entry, constraint, unfinished=True)
-        return allowed
-
-    def versions_for(self, entry: Entry, constraint: str, *, unfinished: bool) -> int:
+        """An unfinished version counts when there is nothing else, and for uv as a last resort."""
+        unfinished = self.rules.falls_back or not any(entry.stabilities)
         allowed = 0
         for place, version in enumerate(entry.versions, 1):
             release = entry.releases.get(version)
@@ -240,6 +235,12 @@ class Universe:
                     found |= 1 << place
             self.conditions[key] = found
         return self.conditions[key]
+
+    def finished(self, name: str) -> int:
+        """The versions that are tried first."""
+        stabilities = self.entries[name].stabilities
+        best = max(stabilities, default=0)
+        return sum(1 << place for place, one in enumerate(stabilities, 1) if one == best)
 
     def planned_bit(self, name: str) -> int:
         entry = self.entries[name]
