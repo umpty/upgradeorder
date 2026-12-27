@@ -260,7 +260,7 @@ class Tree:
     def can_be_in(
         self, name: str, release: Release, place: Place, length: int, along: frozenset[str]
     ) -> tuple[bool, Why]:
-        """Whether a package can go to a place, together with the peers that are next to it."""
+        """Whether a package can go to a place, together with the peers that it sees now."""
         higher = place[:length]
         fits, why = self.is_free(name, release.version, higher)
         if not fits:
@@ -276,7 +276,7 @@ class Tree:
                     return False, seen
                 why |= seen
                 continue
-            beside = place[-1].copies.get(peer.name)
+            beside, _ = self.look(peer.name, place, peer.constraint)
             other = self.universe.entries[peer.name].releases.get(beside.version if beside else "")
             if other:
                 fits, more = self.can_be_in(peer.name, other, place, length, along | {name})

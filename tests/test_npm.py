@@ -370,3 +370,15 @@ def test_what_comes_later_goes_around_what_is_there(frame: Work) -> None:
     unsure = plan(frame)["notCertain"][0]
     assert unsure["repository"] == "@acme/ui"
     assert "asks for frame ^19.0.0 and could end up next to 18.3.0" in unsure["doubts"][0]
+
+
+def test_a_package_stays_where_it_sees_its_peers(frame: Work) -> None:
+    """Icons could go to frame 19 at the top, but dom only goes with 18 and stays below."""
+    frame.npm_package("dom", {"18.0.0": {"peerDependencies": CORE}})
+    peers = {"peerDependencies": {"frame": ">=18", "dom": "^18.0.0"}}
+    frame.npm_package("table", {"1.0.0": {"peerDependencies": CORE}})
+    frame.npm_package("icons", {"1.0.0": {"dependencies": {"table": "*"}, **peers}})
+    frame.npm_package("kit", {"1.0.0": {"dependencies": {"icons": "*"}, **peers}})
+    frame.npm_package("form", {"1.0.0": {"dependencies": {"kit": "*"}}})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "form": "*"}})
+    assert list(steps(plan(frame))) == ["@acme/shop"]
