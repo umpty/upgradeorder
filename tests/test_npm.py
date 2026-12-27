@@ -60,6 +60,7 @@ def test_a_peer_below_a_dependency_is_in_the_way(frame: Work) -> None:
             "other": "frame",
             "constraint": "^18.0.0",
             "through": ["chart"],
+            "member": None,
         }
     ]
 

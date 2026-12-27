@@ -8,10 +8,12 @@ repository as soon as it can go gives the shortest order.
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
+from pathlib import Path
 
 from upgradeorder.attempt import Edit, Goal, Impossible, Possible, Subject, attempt, wished_edits
 from upgradeorder.model import (
     BESIDE,
+    OVERRIDDEN,
     Kind,
     Package,
     Release,
@@ -20,8 +22,9 @@ from upgradeorder.model import (
     Wish,
     without_extra,
 )
+from upgradeorder.read.pnpm import FILE as CATALOG_FILE
 from upgradeorder.resolve import Installed, Stuck, resolve
-from upgradeorder.rules.base import Rules
+from upgradeorder.rules.base import RuleError, Rules
 from upgradeorder.scan import published
 from upgradeorder.solver import Fact, Relation
 from upgradeorder.universe import UNKNOWN, Universe
@@ -55,6 +58,13 @@ class Move:
     together: tuple[str, ...] = ()
     held: tuple[tuple[str, str, str], ...] = ()
     beside: tuple[str, ...] = ()
+    behind: tuple[tuple[str, str, str], ...] = ()
+    locked: tuple[str, ...] = ()
+    extensions: tuple[str, ...] = ()
+    left_out: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    lowest_runtime: str | None = None
+    refused_there: bool = False
+    unfinished: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -67,6 +77,9 @@ class Blocked:
     broken_later: bool
     telling: tuple[Fact, ...]
     newest: dict[str, str]
+    asked: tuple[tuple[str, str], ...] = ()
+    unfinished: tuple[tuple[str, str], ...] = ()
+    locked: tuple[str, ...] = ()
 
 
 @dataclass
@@ -144,6 +157,12 @@ class Planner:
         self.plan = Plan(rules.ecosystem, wish)
         self.goal = self.find_goal()
         self.released: frozenset[str] = frozenset()
+        self.owners = {name: (name,) * len(asked) for name, asked in self.requirements.items()}
+        self.fellows = self.find_fellows()
+        for name in self.repositories:
+            self.leave_out_lists(name)
+        self.inside = {name: self.asked_of_fellows(name) for name in self.repositories}
+        self.lock_together()
         self.linked = frozenset(
             without_extra(one.name)
             for asked in self.requirements.values()
@@ -169,6 +188,67 @@ class Planner:
                 ),
             )
         return doubts
+
+    def find_fellows(self) -> dict[str, tuple[str, ...]]:
+        """The members of one workspace, for which uv finds one set of versions."""
+        together: dict[Path, list[str]] = {}
+        for name, one in self.repositories.items():
+            if one.workspace is not None:
+                together.setdefault(one.workspace, []).append(name)
+        return {name: tuple(names) for names in together.values() for name in names}
+
+    def leave_out_lists(self, name: str) -> None:
+        """Lists beside the package can be alternatives. One that does not fit is not looked at."""
+        everything = self.requirements[name]
+        lists = {one.file for one in everything if one.kind == Kind.DEVELOPMENT and one.file}
+        lists.discard(CATALOG_FILE)
+        if not lists or isinstance(self.today(name), Installed):
+            return
+        kept = tuple(one for one in everything if one.file not in lists)
+        self.requirements[name] = kept
+        if not isinstance(self.today(name), Installed):
+            self.requirements[name] = everything
+            return
+        for file in sorted(lists):
+            self.requirements[name] = (*kept, *(one for one in everything if one.file == file))
+            if isinstance(self.today(name), Installed):
+                kept = self.requirements[name]
+            else:
+                self.doubts[name] += (f"{file} does not go together with the rest",)
+        self.requirements[name] = kept
+        self.owners[name] = (name,) * len(kept)
+
+    def asked_of_fellows(self, name: str) -> tuple[Requirement, ...]:
+        fellows = self.fellows.get(name, ())
+        return tuple(one for one in self.requirements[name] if without_extra(one.name) in fellows)
+
+    def lock_together(self) -> None:
+        """Every member of a workspace needs what all of them need."""
+        joined = {}
+        for name, fellows in self.fellows.items():
+            both = [
+                (one, fellow)
+                for fellow in fellows
+                for one in self.requirements[fellow]
+                if one not in self.inside[fellow]
+            ]
+            joined[name] = both
+        doubtful = {name for name in self.fellows if self.doubts[name]}
+        for name, both in joined.items():
+            self.requirements[name] = tuple(one for one, _ in both)
+            self.owners[name] = tuple(owner for _, owner in both)
+            self.doubts[name] += tuple(
+                f"it is locked together with {fellow}, which is not certain"
+                for fellow in self.fellows[name]
+                if fellow in doubtful and fellow != name
+            )
+
+    def own_part(self, name: str, asked: tuple[Requirement, ...]) -> tuple[Requirement, ...]:
+        """What one member asks for itself, of what its workspace asks for."""
+        own = tuple(
+            one for one, owner in zip(asked, self.owners[name], strict=True) if owner == name
+        )
+        return (*own, *self.inside[name]) if name in self.fellows else own
 
     def key(self, repository: Repository) -> str:
         return repository.manifest.name or f"({repository.path})"
@@ -201,7 +281,7 @@ class Planner:
                 raise WishError(f"no known version of {runtime} is allowed by {constraint}")
             self.plan.targets = (runtime,)
             return Goal({runtime: constraint})
-        constraint = self.wish.constraint
+        constraint = self.rules.wish(self.wish.constraint)
         targets, left_alone = [], []
         for name, entry in sorted(self.universe.entries.items()):
             if not fnmatchcase(name, self.wish.pattern) or name == runtime:
@@ -228,7 +308,7 @@ class Planner:
     def solve(self) -> Plan:
         waiting: dict[str, frozenset[str] | None] = {}
         for name in self.repositories:
-            if self.is_affected(name):
+            if self.doubts[name] or self.is_affected(name):
                 waiting[name] = None
             else:
                 self.plan.unaffected.append(self.repositories[name])
@@ -309,7 +389,9 @@ class Planner:
         while waiting:
             if (one := waiting.pop()) in reached:
                 continue
-            if one in self.goal.targets or UNKNOWN in self.universe.entries[one].versions:
+            entry = self.universe.entries[one]
+            unclear = without_extra(one) in self.repositories and entry.unread
+            if one in self.goal.targets or UNKNOWN in entry.versions or unclear:
                 return True
             reached.add(one)
             waiting += self.universe.asked_by(one)
@@ -353,7 +435,7 @@ class Planner:
                 result = self.try_one(name, released, guess=guess)
                 if isinstance(result, Possible):
                     found[name] = result
-            now = {name: result.requirements for name, result in found.items()}
+            now = {name: self.own_part(name, result.requirements) for name, result in found.items()}
             if len(found) == len(group) and now == asked:
                 return found
             for name, requirements in now.items():
@@ -378,7 +460,8 @@ class Planner:
                 return found
         if 1 < len(group) <= LARGEST_GROUP_TO_SPLIT:
             for left_out in group:
-                if found := self.supporting([name for name in group if name != left_out]):
+                gone = {left_out, *self.fellows.get(left_out, ())}
+                if found := self.supporting([name for name in group if name not in gone]):
                     return found
         return None
 
@@ -388,7 +471,11 @@ class Planner:
             name: [
                 other
                 for other in group
-                if other != name and self.uses_planned(result.installed, other)
+                if other != name
+                and (
+                    self.uses_planned(result.installed, other)
+                    or other in self.fellows.get(name, ())
+                )
             ]
             for name, result in group.items()
         }
@@ -425,7 +512,7 @@ class Planner:
         released |= self.linked & alone.keys()
         for group in groups:
             for name, result in group.items():
-                self.set_release(name, result.requirements)
+                self.set_release(name, self.own_part(name, result.requirements))
             together = {name for name in group if self.is_released(name) or name in self.linked}
             released |= together
             for name, result in group.items():
@@ -433,7 +520,7 @@ class Planner:
                 others = tuple(self.repositories[one].name for one in group if one != name)
                 moves.append(replace(move, together=others))
         for name, result in alone.items():
-            self.set_release(name, result.requirements)
+            self.set_release(name, self.own_part(name, result.requirements))
         self.released |= released
         for name in (*alone, *(name for group in groups for name in group)):
             del waiting[name]
@@ -461,8 +548,10 @@ class Planner:
             for other, version in result.installed.versions.items()
             if other not in {name, self.rules.runtime} and version != UNKNOWN and "[" not in other
         }
-        published_edits = any(edit.requirement.kind not in OWN_BUSINESS for edit in result.edits)
-        needed = self.needs_release(name, result.requirements, released or self.released)
+        edits = tuple(edit for edit in result.edits if self.owners[name][edit.place] == name)
+        published_edits = any(edit.requirement.kind not in OWN_BUSINESS for edit in edits)
+        asked = self.own_part(name, result.requirements)
+        needed = self.needs_release(name, asked, released or self.released)
         release = self.numbers[name] if needed else None
         itself = any(
             one.name == name
@@ -471,7 +560,7 @@ class Planner:
         )
         return Move(
             repository=repository,
-            edits=without_extras(result.edits),
+            edits=without_extras(edits),
             release=release,
             unreleased=release is not None and not published_edits,
             versions=versions,
@@ -486,7 +575,125 @@ class Planner:
             doubts=(*self.doubts[name], *result.installed.doubts),
             held=result.installed.held,
             beside=self.outside_wish(result.installed),
+            behind=self.can_stay_behind(result),
+            locked=tuple(one for one in self.fellows.get(name, ()) if one != name),
+            extensions=self.new_extensions(name, before, result.installed),
+            left_out=self.for_other_systems(result),
+            lowest_runtime=self.floor(result),
+            refused_there=self.is_refused_at(name, self.floor(result), result),
+            unfinished=tuple(
+                (one, version)
+                for one, version in sorted(versions.items())
+                if one in self.goal.targets and self.is_unfinished(one, version)
+            ),
         )
+
+    def can_stay_behind(self, result: Possible) -> tuple[tuple[str, str, str], ...]:
+        """Where npm can take an older version, because the wider range allows that as well.
+
+        It does so when something below needs the older one and nothing at the top objects.
+        """
+        installed = result.installed
+        found = []
+        for name, wish in self.goal.targets.items():
+            now = installed.versions.get(name)
+            asked = [one.constraint for one in result.requirements if one.name == name]
+            asked += [
+                one.constraint
+                for other, version in installed.versions.items()
+                for one in self.asked(other, version)
+                if one.name == name and one.kind == Kind.PEER
+            ]
+            older = [
+                version
+                for one, version in installed.below
+                if one == name
+                and version != now
+                and not self.rules.allows(wish, version)
+                and all(self.allows(constraint, version) for constraint in asked)
+            ]
+            if now and older and self.rules.nested:
+                found.append((name, self.rules.ordered(older)[-1], wish))
+        return tuple(found)
+
+    def allows(self, constraint: str, version: str) -> bool:
+        try:
+            return self.rules.allows(constraint, version)
+        except RuleError:
+            return False
+
+    def new_extensions(
+        self, name: str, before: Installed | Stuck, installed: Installed
+    ) -> tuple[str, ...]:
+        """What the machine needs now, and did not need for the versions of today."""
+
+        def needed(versions: dict[str, str]) -> set[str]:
+            releases = [
+                release
+                for one, version in versions.items()
+                if (release := self.universe.entries[one].releases.get(version))
+            ]
+            offered = {one for release in releases for one in release.offered}
+            return {one for release in releases for one in release.extensions} - offered
+
+        had = needed(before.versions) if isinstance(before, Installed) else set()
+        own = self.repositories[name].manifest.release.extensions
+        return tuple(sorted(needed(installed.versions) - had - {*own}))
+
+    def for_other_systems(self, result: Possible) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """What is only installed on another system than the one that was looked at."""
+        newest = self.rules.runtimes[-1] if self.rules.runtimes else ""
+        runtime = result.installed.versions.get(self.rules.runtime, newest)
+        asked = list(result.requirements)
+        for name, version in result.installed.versions.items():
+            asked += [one for one in self.asked(name, version) if not one.extra]
+        found: dict[str, set[str]] = {}
+        for one in asked:
+            if one.condition and one.name not in result.installed.versions:
+                for system in self.rules.only_on(one.condition, runtime):
+                    found.setdefault(one.name, set()).add(system)
+        return tuple((name, tuple(sorted(systems))) for name, systems in sorted(found.items()))
+
+    def floor(self, result: Possible) -> str | None:
+        """The oldest version of the language that the files allow."""
+        runtime = self.rules.runtime
+        entry = self.universe.entries[runtime]
+        asked = [one.constraint for one in result.requirements if one.name == runtime]
+        allowed = entry.present
+        for constraint in asked:
+            allowed &= self.universe.mask(runtime, constraint)
+        if not asked or not allowed:
+            return None
+        return self.rules.label(entry.versions[(allowed & -allowed).bit_length() - 2])
+
+    def is_refused_at(self, name: str, runtime: str | None, result: Possible) -> bool:
+        """Whether it certainly has no solution on the oldest version of the language."""
+        if runtime is None or runtime == self.lowest_runtime(result.installed):
+            return False
+        only = Requirement(self.rules.runtime, self.rules.runtime_wish(runtime))
+        asked = (*result.requirements, only)
+        question = self.subject(name, self.goal).question(asked, self.released, guess=True)
+        answer = resolve(self.universe, question)
+        return isinstance(answer, Stuck) and not answer.too_hard
+
+    def is_unfinished(self, name: str, version: str) -> bool:
+        best = max(self.universe.entries[name].stabilities, default=0)
+        return self.rules.stability(version) < best
+
+    def only_unfinished(self, facts: tuple[Fact, ...]) -> tuple[tuple[str, str], ...]:
+        """The wished packages that are in the way because only a trial version fits."""
+        found = []
+        for name in sorted({fact.needs for fact in facts} & self.goal.targets.keys()):
+            entry = self.universe.entries[name]
+            fitting = self.universe.mask(name, self.goal.targets[name]) & ~self.gate(name)
+            versions = [
+                version
+                for place, version in enumerate(entry.versions, 1)
+                if fitting >> place & 1 and version != UNKNOWN
+            ]
+            if versions and all(self.is_unfinished(name, one) for one in versions):
+                found.append((name, versions[-1]))
+        return tuple(found)
 
     def outside_wish(self, installed: Installed) -> tuple[str, ...]:
         """Copies of the wished packages in another version, for the use of one package."""
@@ -546,6 +753,9 @@ class Planner:
         question = subject.question(subject.requirements, frozenset(), guess=False)
         return resolve(self.universe, question)
 
+    def with_overrides(self, name: str) -> bool:
+        return any(OVERRIDDEN in doubt for doubt in self.doubts[name])
+
     def explain(self, names: list[str]) -> None:
         """Parts what is left into what is not known and what is certainly in the way."""
         unsure = self.supporting(names, guess=True)
@@ -564,6 +774,9 @@ class Planner:
             elif doubt := self.doubt(name, answer):
                 self.plan.unsure.append(self.not_known(name, doubt))
                 continue
+            elif self.with_overrides(name):
+                self.plan.unsure.append(self.not_known(name, "without that it cannot go"))
+                continue
             else:
                 facts = answer.facts
             self.plan.blocked.append(self.blocked(name, waits_for, facts))
@@ -576,6 +789,11 @@ class Planner:
         *,
         broken_later: bool = False,
     ) -> Blocked:
+        unfinished = self.only_unfinished(facts)
+        telling = self.telling(facts)
+        if unfinished:
+            wished = {one for one, _ in unfinished}
+            telling = tuple(one for one in telling if one.package or one.needs not in wished)
         return Blocked(
             self.repositories[name],
             waits_for,
@@ -583,7 +801,16 @@ class Planner:
             development_only=not broken_later and self.works_without_tools(name),
             broken_today=not broken_later and not isinstance(self.today(name), Installed),
             broken_later=broken_later,
-            telling=self.telling(facts),
+            telling=telling,
+            asked=tuple(
+                zip(
+                    self.owners[name],
+                    (one.constraint for one in self.requirements[name]),
+                    strict=True,
+                )
+            ),
+            unfinished=unfinished,
+            locked=tuple(one for one in self.fellows.get(name, ()) if one != name),
             newest={
                 fact.package: newest
                 for fact in facts

@@ -240,3 +240,29 @@ def test_a_file_watcher_of_a_clone_does_not_run(work: Work, tmp_path: Path) -> N
     assert not trace.exists()
     git(place, "status")
     assert trace.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the address starts a shell")
+def test_git_starts_no_program_for_an_address(work: Work, tmp_path: Path) -> None:
+    place = work.composer("acme/log", CORE, "1.0.0")
+    trace = tmp_path / "trace"
+    git(place, "config", "protocol.ext.allow", "always")
+    with pytest.raises(reader.GitError):
+        reader.run(place, "ls-remote", f"ext::sh -c touch% {trace}")
+    assert not trace.exists()
+
+
+def test_git_does_not_fetch_what_a_partial_clone_misses(
+    work: Work, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when the address would be allowed, so that this does not lean on the other setting."""
+    origin = work.composer("acme/log", CORE, "1.0.0")
+    git(origin, "config", "uploadpack.allowFilter", "true")
+    git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+    clone = tmp_path / "partial"
+    git(tmp_path, "clone", "-q", "--no-checkout", "--filter=blob:none", origin.as_uri(), str(clone))
+    monkeypatch.setitem(reader.SAFE, "GIT_ALLOW_PROTOCOL", "file")
+    with pytest.raises(reader.GitError):
+        reader.run(clone, "cat-file", "blob", "HEAD:composer.json")
+    monkeypatch.delitem(reader.SAFE, "GIT_NO_LAZY_FETCH")
+    assert b"frame/core" in reader.run(clone, "cat-file", "blob", "HEAD:composer.json")

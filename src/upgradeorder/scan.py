@@ -2,13 +2,14 @@
 
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import islice
 from pathlib import Path, PurePosixPath
 
 from upgradeorder import git
 from upgradeorder.model import Kind, Manifest, Problem, Release, Repository
-from upgradeorder.read import composer, npm, python
+from upgradeorder.read import composer, npm, pnpm, python
+from upgradeorder.read.sources import declared
 from upgradeorder.read.values import NothingHereError, ReadError, read_file
 from upgradeorder.rules import RULES
 from upgradeorder.rules.base import Rules
@@ -27,16 +28,28 @@ class Reader:
     parse: Callable[[bytes], Manifest]
     prefixed_tags: bool
     members: Callable[[bytes], list[str]] = lambda _: []
+    parse_beside: Callable[[bytes, bytes], Manifest] | None = None
+
+    def read(self, content: bytes, beside: bytes) -> Manifest:
+        """With the file for the whole clone that says something about versions, if there is one."""
+        return self.parse_beside(content, beside) if self.parse_beside else self.parse(content)
 
 
 READERS = (
     Reader(composer.ECOSYSTEM, composer.FILE, composer.parse, prefixed_tags=False),
-    Reader(npm.ECOSYSTEM, npm.FILE, npm.parse, prefixed_tags=True, members=npm.workspaces),
+    Reader(npm.ECOSYSTEM, npm.FILE, npm.parse, True, npm.workspaces, npm.parse),
     Reader(python.ECOSYSTEM, "pyproject.toml", python.parse_pyproject, True, python.workspaces),
     Reader(python.ECOSYSTEM, "setup.cfg", python.parse_setup_cfg, prefixed_tags=True),
     Reader(python.ECOSYSTEM, "requirements.txt", python.parse_requirements, prefixed_tags=True),
 )
-NEEDS_CODE = {"setup.py": "would have to run to tell what it needs", "Pipfile": "is not supported"}
+NEEDS_CODE = {"setup.py": "would have to run to tell what it needs"}
+NOT_SUPPORTED = ("Pipfile", "environment.yml", "environment.yaml")
+OTHER_PROGRAMS = {"pnpm-lock.yaml": "pnpm", "yarn.lock": "Yarn", "bun.lock": "Bun"}
+EXAMPLES = {
+    *("test", "tests", "__tests__", "testing", "fixture", "fixtures", "__fixtures__", "e2e"),
+    *("example", "examples", "sample", "samples", "demo", "demos", "playground", "playgrounds"),
+    *("doc", "docs", "template", "templates", "benchmark", "benchmarks"),
+}
 
 
 @dataclass
@@ -49,9 +62,13 @@ def scan(paths: Iterable[Path], readers: tuple[Reader, ...] = READERS) -> Scan:
     result = Scan()
     found = list(places(paths, readers, result.problems))
 
-    def read(place: Path) -> Scan:
+    def read(place: tuple[Path, Path | None]) -> Scan:
         part = Scan()
-        read_directory(place, readers, part)
+        try:
+            read_directory(*place, readers, part)
+        except Exception as error:  # noqa: BLE001 (one repository never stops the others)
+            what = f"cannot be read ({type(error).__name__})"
+            return Scan(problems=[Problem(str(place[0]), what)])
         return part
 
     with ThreadPoolExecutor(AT_ONCE) as pool:
@@ -64,8 +81,8 @@ def scan(paths: Iterable[Path], readers: tuple[Reader, ...] = READERS) -> Scan:
 
 def places(
     paths: Iterable[Path], readers: tuple[Reader, ...], problems: list[Problem]
-) -> Iterator[Path]:
-    """Every repository and every member of one, once."""
+) -> Iterator[tuple[Path, Path | None]]:
+    """Every repository and every member of one, once, with the workspace that it is part of."""
     seen: set[Path] = set()
     for path in paths:
         if not path.is_dir():
@@ -74,10 +91,11 @@ def places(
         for directory in directories(path, readers, problems):
             if directory.resolve() in seen:
                 continue
-            for place in (*members(directory, readers, problems), directory):
+            inside = members(directory, readers, problems)
+            for place in (*inside, directory):
                 if place.resolve() not in seen:
                     seen.add(place.resolve())
-                    yield place
+                    yield place, directory if inside else None
             if len(seen) > MOST_REPOSITORIES:
                 what = f"has more than {MOST_REPOSITORIES} repositories, the rest was not read"
                 problems.append(Problem(str(path), what))
@@ -85,7 +103,7 @@ def places(
 
 
 def has_manifest(directory: Path, readers: tuple[Reader, ...]) -> bool:
-    files = [*(reader.file for reader in readers), *NEEDS_CODE]
+    files = [*(reader.file for reader in readers), *NEEDS_CODE, *NOT_SUPPORTED]
     return any((directory / file).exists() for file in files)
 
 
@@ -118,7 +136,12 @@ def members(directory: Path, readers: tuple[Reader, ...], problems: list[Problem
         try:
             patterns = reader.members(read_file(directory / reader.file))
         except ReadError:
-            continue
+            patterns = []
+        if reader.ecosystem == npm.ECOSYSTEM and (directory / pnpm.FILE).exists():
+            try:
+                patterns += pnpm.parse(read_file(directory / pnpm.FILE)).members
+            except ReadError as error:
+                problems.append(Problem(str(directory / pnpm.FILE), str(error)))
         for pattern in patterns:
             if pattern.startswith("!"):
                 for left_out in below(directory, pattern[1:]):
@@ -158,28 +181,95 @@ def may_enter(path: Path) -> bool:
     )
 
 
-def read_directory(directory: Path, readers: tuple[Reader, ...], result: Scan) -> None:
+def beside(directory: Path, workspace: Path | None, reader: Reader) -> bytes:
+    """What pnpm-workspace.yaml says in the root. What is wrong with it was told there."""
+    if not reader.parse_beside:
+        return b""
+    try:
+        content = read_file((workspace or directory) / pnpm.FILE)
+        pnpm.parse(content)
+    except ReadError:
+        return b""
+    return content
+
+
+def read_directory(
+    directory: Path, workspace: Path | None, readers: tuple[Reader, ...], result: Scan
+) -> None:
     found = [reader for reader in readers if (directory / reader.file).exists()]
     done: set[str] = set()
     for reader in found:
         if reader.ecosystem in done:
             continue
         try:
-            manifest = reader.parse(read_file(directory / reader.file))
+            content = read_file(directory / reader.file)
+            manifest = reader.read(content, beside(directory, workspace, reader))
         except NothingHereError:
             continue
         except ReadError as error:
             result.problems.append(Problem(str(directory / reader.file), str(error)))
         else:
-            result.repositories.append(repository(directory, manifest, reader, result.problems))
+            if reader.ecosystem == python.ECOSYSTEM:
+                manifest = with_lists(directory, manifest, result.problems)
+            places = dict.fromkeys(filter(None, (workspace, directory)))
+            manifest = replace(manifest, sources=declared(reader.ecosystem, places))
+            one = repository(directory, manifest, reader, result.problems)
+            if reader.ecosystem == python.ECOSYSTEM and is_locked(directory, workspace, reader):
+                one = replace(one, workspace=workspace)
+            result.repositories.append(one)
         done.add(reader.ecosystem)
+    if any(reader.ecosystem == python.ECOSYSTEM for reader in readers):
+        result.problems += [
+            Problem(str(directory / name), "is not supported")
+            for name in NOT_SUPPORTED
+            if (directory / name).exists()
+        ]
     if python.ECOSYSTEM not in done:
         for name, why in NEEDS_CODE.items():
             if (directory / name).exists():
                 result.problems.append(Problem(str(directory / name), why))
                 return
-    if not done:
+    if not done and not any((directory / name).exists() for name in NOT_SUPPORTED):
         result.problems.append(Problem(str(directory), "has no file that can be read in its root"))
+
+
+def is_locked(directory: Path, workspace: Path | None, reader: Reader) -> bool:
+    """Whether uv finds one set of versions for this and for the other members together."""
+    if workspace is None:
+        return False
+    uv = next(one for one in READERS if one.file == "pyproject.toml")
+    inside = members(workspace, (uv,), [])
+    return bool(inside) and reader is uv and directory in {workspace, *inside}
+
+
+def with_lists(directory: Path, manifest: Manifest, problems: list[Problem]) -> Manifest:
+    """Adds what the lists for pip ask for that are beside the file which names the package."""
+    files = {
+        path.relative_to(directory).as_posix()
+        for pattern in ("*requirements*.txt", "requirements/*.txt")
+        for path in directory.glob(pattern)
+        if "constraint" not in path.name
+    }
+    asked, doubts = list(manifest.release.requirements), list(manifest.doubts)
+    for file in sorted(files - {manifest.file}):
+        try:
+            more = python.parse_requirements(read_file(directory / file), file, files)
+        except ReadError as error:
+            problems.append(Problem(str(directory / file), str(error)))
+            continue
+        asked += [
+            replace(one, kind=Kind.DEVELOPMENT, file=file) for one in more.release.requirements
+        ]
+        doubts += more.doubts
+    if manifest.file == "setup.cfg" and (directory / "setup.py").exists():
+        try:
+            adds = python.setup_adds(read_file(directory / "setup.py"))
+        except ReadError:
+            adds = True
+        if adds:
+            doubts.append("setup.py can ask for more, and it does not run")
+    changed = manifest.with_requirements(tuple(dict.fromkeys(asked)))
+    return replace(changed, doubts=tuple(dict.fromkeys(doubts)))
 
 
 def repository(
@@ -200,14 +290,31 @@ def repository(
                 PurePosixPath(one.relative_to(directory))
                 for one in members(directory, (reader,), [])
             }
-            notes += others(root, directory, reader, read)
+            missed, shown = others(root, directory, reader, read)
+            if missed:
+                what = f"{len(missed)} more {reader.file} in it, such as {missed[0]}, not read"
+                problems.append(Problem(str(directory), what))
+            if shown:
+                notes.append(
+                    f"{len(shown)} more {reader.file} for tests, examples or documents, "
+                    f"such as {shown[0]}, not read"
+                )
         except (git.GitError, UnicodeDecodeError) as error:
             problems.append(Problem(str(directory), f"git cannot read it: {error}"))
     version = manifest.release.version
     if not past.latest and version and rules.readable(version):
-        past.released = {version: published(manifest, version)}
+        if manifest.incomplete:
+            past.unread = [version]
+        else:
+            past.released = {version: published(manifest, version)}
         past.latest = version
         notes.append(f"no tag was found, so {version} is taken from {reader.file}")
+    if reader.ecosystem == npm.ECOSYSTEM:
+        notes += [
+            f"it uses {program}, and the answer is about npm"
+            for file, program in OTHER_PROGRAMS.items()
+            if (directory / file).exists()
+        ]
     return Repository(
         name=manifest.name or directory.resolve().name,
         path=directory,
@@ -236,11 +343,15 @@ def published(manifest: Manifest, version: str) -> Release:
     return Release(
         version,
         tuple(
-            one for one in release.requirements if one.kind not in {Kind.DEVELOPMENT, Kind.PLATFORM}
+            replace(one, file="")
+            for one in release.requirements
+            if one.kind not in {Kind.DEVELOPMENT, Kind.PLATFORM}
         ),
         filled(release.replaces),
         filled(release.provides),
         filled(release.conflicts),
+        extensions=release.extensions,
+        offered=release.offered,
     )
 
 
@@ -270,14 +381,22 @@ def history(root: Path, directory: Path, manifest: Manifest, reader: Reader) -> 
         found.notes.append(f"only the newest {MOST_TAGS} of {len(versions)} tags were read")
     file = PurePosixPath(directory.resolve().relative_to(root).as_posix()) / reader.file
     contents = git.files(root, [versions[version].commit for version in newest], file)
-    parsed: dict[bytes, Manifest | None] = {}
+    shared = (
+        git.files(root, [versions[version].commit for version in newest], PurePosixPath(pnpm.FILE))
+        if reader.parse_beside and (root / pnpm.FILE).exists()
+        else {}
+    )
+    parsed: dict[tuple[bytes, bytes], Manifest | None] = {}
     strangers = set()
     for version in newest:
         content = contents.get(versions[version].commit)
-        if content is not None and content not in parsed:
-            parsed[content] = parse_or_none(reader, content)
-        old = parsed.get(content) if content is not None else None
-        if old is None:
+        old = None
+        if content is not None:
+            key = (content, shared.get(versions[version].commit, b""))
+            if key not in parsed:
+                parsed[key] = parse_or_none(reader, *key)
+            old = parsed[key]
+        if old is None or old.incomplete:
             found.unread.append(version)
         elif old.name == manifest.name:
             found.released[version] = published(old, version)
@@ -295,9 +414,9 @@ def history(root: Path, directory: Path, manifest: Manifest, reader: Reader) -> 
     return found
 
 
-def parse_or_none(reader: Reader, content: bytes) -> Manifest | None:
+def parse_or_none(reader: Reader, content: bytes, beside: bytes) -> Manifest | None:
     try:
-        return reader.parse(content)
+        return reader.read(content, beside)
     except ReadError:
         return None
 
@@ -322,19 +441,21 @@ def tagged_version(tag: str, name: str, rules: Rules, prefixed: bool) -> str | N
     return None
 
 
-def others(root: Path, directory: Path, reader: Reader, read: set[PurePosixPath]) -> list[str]:
-    """Names the files of the same kind that are in the clone and are not read."""
+def others(
+    root: Path, directory: Path, reader: Reader, read: set[PurePosixPath]
+) -> tuple[list[str], list[str]]:
+    """The files of the same kind that are in the clone and are not read, and which only show
+    or test something."""
     if directory.resolve() != root:
-        return []
+        return [], []
     found = [path for path in git.paths(root) if path.endswith(f"/{reader.file}")]
     found = [
         path
         for path in found
         if not SKIPPED & set(PurePosixPath(path).parts) and PurePosixPath(path).parent not in read
     ]
-    if not found:
-        return []
-    return [f"{len(found)} more {reader.file} in it, such as {found[0]}, were not read"]
+    left_out = [path for path in found if EXAMPLES & set(PurePosixPath(path).parts)]
+    return [path for path in found if path not in left_out], left_out
 
 
 def drop_doubles(result: Scan) -> None:

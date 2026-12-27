@@ -17,6 +17,21 @@ CARET = re.compile(r"\^\s*(.+)")
 TILDE = re.compile(r"~(?!=)\s*(.+)")
 BARE = re.compile(r"v?[0-9].*")
 POETRY = re.compile(r"\|\||\^|~(?!=)|^\s*v?[0-9*]")
+SYSTEMS = {
+    "macOS": {
+        "sys_platform": "darwin",
+        "platform_system": "Darwin",
+        "platform_machine": "arm64",
+    },
+    "Windows": {
+        "os_name": "nt",
+        "sys_platform": "win32",
+        "platform_system": "Windows",
+        "platform_machine": "AMD64",
+    },
+    "Linux on ARM": {"platform_machine": "aarch64"},
+    "PyPy": {"platform_python_implementation": "PyPy", "implementation_name": "pypy"},
+}
 LINUX = {
     "os_name": "posix",
     "sys_platform": "linux",
@@ -126,6 +141,7 @@ class PythonRules:
     runtimes = tuple(f"{minor}{NEWEST}" for minor in MINORS)
     pins: tuple[str, ...] = ()
     nested = False
+    falls_back = True
 
     def readable(self, version: str) -> bool:
         try:
@@ -158,16 +174,22 @@ class PythonRules:
     def allows(self, constraint: str, version: str, *, unfinished: bool = False) -> bool:
         return parse_constraint(constraint).allows(parse_version(version), unfinished=unfinished)
 
-    def applies(self, condition: str, runtime: str, extra: str) -> bool:
+    def applies(
+        self, condition: str, runtime: str, extra: str, system: dict[str, str] = LINUX
+    ) -> bool:
         numbers = runtime.split(".")
-        environment = LINUX | {
-            "python_version": ".".join(numbers[:2]),
-            "python_full_version": runtime,
-            "implementation_version": runtime,
-            "platform_release": "",
-            "platform_version": "",
-            "extra": extra,
-        }
+        environment = (
+            LINUX
+            | system
+            | {
+                "python_version": ".".join(numbers[:2]),
+                "python_full_version": runtime,
+                "implementation_version": runtime,
+                "platform_release": "",
+                "platform_version": "",
+                "extra": extra,
+            }
+        )
         try:
             return parse_marker(condition).evaluate(environment)
         except (UndefinedEnvironmentName, InvalidVersion) as error:
@@ -224,6 +246,18 @@ class PythonRules:
 
     def label(self, runtime: str) -> str:
         return runtime.removesuffix(NEWEST)
+
+    def wish(self, constraint: str) -> str:
+        if not re.fullmatch(r"\d+(\.\d+)?", constraint):
+            return constraint
+        return f">={constraint},<{int(constraint.split('.', maxsplit=1)[0]) + 1}"
+
+    def only_on(self, condition: str, runtime: str) -> tuple[str, ...]:
+        if self.applies(condition, runtime, ""):
+            return ()
+        return tuple(
+            name for name, system in SYSTEMS.items() if self.applies(condition, runtime, "", system)
+        )
 
     def runtime_wish(self, constraint: str) -> str:
         return f"=={constraint}.*" if re.fullmatch(r"\d+(\.\d+)?", constraint) else constraint

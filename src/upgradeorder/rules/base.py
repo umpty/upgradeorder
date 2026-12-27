@@ -22,6 +22,7 @@ class Rules(Protocol):
     runtimes: tuple[str, ...]
     pins: tuple[str, ...]
     nested: bool
+    falls_back: bool
 
     def readable(self, version: str) -> bool:
         """Tells whether the package manager accepts this as a version."""
@@ -64,6 +65,12 @@ class Rules(Protocol):
 
     def label(self, runtime: str) -> str:
         """The name of a version of the language for people."""
+
+    def wish(self, constraint: str) -> str:
+        """A wish such as 8 for a package, which means every 8 and not only 8.0.0."""
+
+    def only_on(self, condition: str, runtime: str) -> tuple[str, ...]:
+        """The systems for which a condition holds, when it does not hold for the usual one."""
 
     def runtime_wish(self, constraint: str) -> str:
         """A wish such as 8.4 for a language, which means every 8.4."""

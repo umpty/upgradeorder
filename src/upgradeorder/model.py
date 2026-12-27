@@ -6,6 +6,7 @@ from enum import StrEnum
 from pathlib import Path
 
 BESIDE = "beside:"
+OVERRIDDEN = "it overrides versions of dependencies, and that is not looked at"
 
 
 class Kind(StrEnum):
@@ -23,12 +24,15 @@ def without_extra(name: str) -> str:
 
 @dataclass(frozen=True)
 class Requirement:
+    """What is asked for. The file is given when it is not the one that names the package."""
+
     name: str
     constraint: str
     kind: Kind = Kind.NEEDS
     optional: bool = False
     condition: str = ""
     extra: str = ""
+    file: str = ""
 
 
 @dataclass(frozen=True)
@@ -41,11 +45,24 @@ class Release:
     provides: tuple[tuple[str, str], ...] = ()
     conflicts: tuple[tuple[str, str], ...] = ()
     deprecated: bool = False
+    extensions: tuple[str, ...] = ()
+    offered: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Source:
+    """Another place than the registry, and the names or patterns that come from there."""
+
+    names: tuple[str, ...]
+    address: str
 
 
 @dataclass(frozen=True)
 class Manifest:
-    """What one file of a repository says about a package."""
+    """What one file of a repository says about a package.
+
+    It is incomplete when the ones who install it need something that could not be used here.
+    """
 
     file: str
     ecosystem: str
@@ -53,6 +70,8 @@ class Manifest:
     release: Release
     lowest_stability: int
     doubts: tuple[str, ...] = ()
+    incomplete: bool = False
+    sources: tuple[Source, ...] = ()
 
     def with_requirements(self, requirements: tuple[Requirement, ...]) -> Manifest:
         return replace(self, release=replace(self.release, requirements=requirements))
@@ -69,6 +88,7 @@ class Repository:
     branch: str | None = None
     changed: int | None = None
     notes: tuple[str, ...] = ()
+    workspace: Path | None = None
 
 
 @dataclass(frozen=True)

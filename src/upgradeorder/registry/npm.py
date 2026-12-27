@@ -26,7 +26,7 @@ class NpmRegistry:
     def is_askable(self, name: str) -> bool:
         return NAME.fullmatch(name) is not None and name != "node"
 
-    def choose(self, versions: list[str]) -> list[str]:
+    def choose(self, _package: Package, versions: list[str]) -> list[str]:
         return choose(versions, RULES.stability)
 
     def needs(self, package: Package, version: str) -> Release | None:

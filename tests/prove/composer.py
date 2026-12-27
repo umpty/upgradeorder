@@ -119,6 +119,9 @@ class ComposerWorld:
                     if other not in self.files:
                         values.get(part, {}).pop(other, None)
 
+    def surprise(self, _name: str, _values: Json, _released: Published, _step: Json) -> None:
+        """Composer takes the newest versions by itself."""
+
     def close(self) -> None:
         """Composer reads its packages from a file, so nothing was started."""
 

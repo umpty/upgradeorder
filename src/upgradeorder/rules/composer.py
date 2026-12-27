@@ -292,6 +292,7 @@ class ComposerRules:
     runtime = "php"
     runtimes = tuple(f"{minor}{NEWEST_PATCH}" for minor in PHP_MINORS)
     nested = False
+    falls_back = False
     pins = tuple(f"{minor}.0" for minor in PHP_MINORS)
 
     def readable(self, version: str) -> bool:
@@ -360,6 +361,14 @@ class ComposerRules:
 
     def label(self, runtime: str) -> str:
         return runtime.removesuffix(NEWEST_PATCH)
+
+    def wish(self, constraint: str) -> str:
+        if not re.fullmatch(r"\d+(\.\d+)?", constraint):
+            return constraint
+        return f"^{constraint}" if "." in constraint else f"^{constraint}.0"
+
+    def only_on(self, condition: str, runtime: str) -> tuple[str, ...]:  # noqa: ARG002 (has none)
+        return ()
 
     def runtime_wish(self, constraint: str) -> str:
         return f"{constraint}.*" if re.fullmatch(r"\d+(\.\d+)?", constraint) else constraint

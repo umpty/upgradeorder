@@ -14,6 +14,7 @@ RULES = ComposerRules()
 PLATFORM = re.compile(
     r"php-(?:64bit|ipv6|zts|debug)|hhvm|(?:ext|lib)-.+|composer(?:-(?:plugin|runtime)-api)?"
 )
+MACHINE = re.compile(r"(?:ext|lib)-.+|php-(?:64bit|ipv6|zts|debug)")
 Links = tuple[tuple[str, str], ...]
 
 
@@ -30,6 +31,12 @@ def links(values: Mapping[str, object], part: str, version: str) -> Links:
     )
 
 
+def extensions(values: Mapping[str, object], *parts: str) -> tuple[str, ...]:
+    """What the machine has to have, such as an extension of PHP."""
+    found = {name.lower() for part in parts for name in texts(values, part)}
+    return tuple(sorted(name for name in found if MACHINE.fullmatch(name)))
+
+
 def release(values: Mapping[str, object], version: str) -> Release:
     """What a published version asks of the ones who install it."""
     return Release(
@@ -38,6 +45,8 @@ def release(values: Mapping[str, object], version: str) -> Release:
         links(values, "replace", version),
         links(values, "provide", version),
         links(values, "conflict", version),
+        extensions=extensions(values, "require"),
+        offered=extensions(values, "provide", "replace"),
     )
 
 
@@ -64,6 +73,8 @@ def parse(content: bytes) -> Manifest:
         for one in asked
         if asks_for_branch(one.constraint)
     ]
+    if "merge-plugin" in table(values, "extra"):
+        doubts.append("it merges other files into this one, and those are not looked at")
     return Manifest(
         file=FILE,
         ecosystem=ECOSYSTEM,
@@ -74,7 +85,10 @@ def parse(content: bytes) -> Manifest:
             published.replaces,
             published.provides,
             published.conflicts,
+            extensions=published.extensions,
+            offered=published.offered,
         ),
         lowest_stability=STABILITIES.index(stability),
         doubts=tuple(doubts),
+        incomplete=any(asks_for_branch(one.constraint) and one.kind == Kind.NEEDS for one in asked),
     )

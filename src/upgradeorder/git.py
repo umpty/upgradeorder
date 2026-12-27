@@ -98,6 +98,8 @@ def files(directory: Path, commits: list[str], file: PurePosixPath) -> dict[str,
     """The content of one file in many commits. A commit without the file is left out."""
     if not commits:
         return {}
+    if any(sign in str(file) for sign in "\n\r\0"):
+        raise GitError("a directory in it has a line break in its name")
     questions = "".join(f"{commit}:{file}\n" for commit in commits)
     sizes = run(
         directory, "cat-file", "--batch-check=%(objecttype) %(objectsize)", data=questions.encode()

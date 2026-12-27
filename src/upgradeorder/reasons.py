@@ -19,12 +19,21 @@ class Reason:
     needs: str
     constraint: str
     through: tuple[str, ...]
+    member: str = ""
 
 
 def reasons(blocked: Blocked) -> list[Reason]:
     """What is in the way, with the packages that lead to it."""
     paths = routes(blocked.facts)
     own = blocked.repository.manifest.name
+
+    def written(fact: Fact) -> tuple[str, str]:
+        """Who asks for it here, and what the file says now."""
+        if fact.own is None:
+            return "", fact.constraint
+        owner, constraint = blocked.asked[fact.own]
+        return owner if owner != own and blocked.locked else "", constraint
+
     return [
         Reason(
             fact.package if fact.package != own else "",
@@ -32,8 +41,9 @@ def reasons(blocked: Blocked) -> list[Reason]:
             blocked.newest.get(fact.package) == fact.versions,
             fact.relation,
             fact.needs,
-            fact.constraint,
+            written(fact)[1],
             route(fact, paths),
+            written(fact)[0],
         )
         for fact in blocked.telling
     ]

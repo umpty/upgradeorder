@@ -91,6 +91,7 @@ def move_document(move: Move) -> dict[str, object]:
                 "from": clean(edit.requirement.constraint),
                 "to": clean(edit.constraint),
                 "wished": edit.wished,
+                "file": clean(edit.requirement.file or move.repository.manifest.file),
             }
             for edit in move.edits
         ],
@@ -107,6 +108,21 @@ def move_document(move: Move) -> dict[str, object]:
             for name, version, taken in move.held
         ],
         "bringsAlong": cleaned(move.beside),
+        "canStayBehind": [
+            {"package": clean(name), "at": older, "unless": clean(wanted)}
+            for name, older, wanted in move.behind
+        ],
+        "lockedWith": cleaned(move.locked),
+        "extensions": cleaned(move.extensions),
+        "platform": "linux" if move.repository.manifest.ecosystem == "python" else None,
+        "oldestRuntimeAllowed": move.lowest_runtime,
+        "refusedOnOldest": move.refused_there,
+        "onlyElsewhere": [
+            {"package": clean(name), "systems": list(systems)} for name, systems in move.left_out
+        ],
+        "unfinished": [
+            {"package": clean(name), "version": version} for name, version in move.unfinished
+        ],
         "rootVersion": move.itself,
         "versions": {clean(name): version for name, version in sorted(move.versions.items())},
         "noDataAbout": cleaned(move.guessed),
@@ -122,6 +138,10 @@ def blocked_document(blocked: Blocked) -> dict[str, object]:
     return {
         **identity(blocked.repository),
         "waitsFor": cleaned(blocked.waits_for),
+        "lockedWith": cleaned(blocked.locked),
+        "onlyUnfinished": [
+            {"package": clean(name), "version": version} for name, version in blocked.unfinished
+        ],
         "reasons": [
             {
                 "package": clean(reason.package) or None,
@@ -131,6 +151,7 @@ def blocked_document(blocked: Blocked) -> dict[str, object]:
                 "other": clean(reason.needs),
                 "constraint": clean(reason.constraint),
                 "through": cleaned(reason.through),
+                "member": clean(reason.member) or None,
             }
             for reason in reasons(blocked)
         ],

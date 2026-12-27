@@ -55,26 +55,30 @@ upgradeorder plan ~/work --to "php:8.4"
 upgradeorder plan ~/work --to "symfony/*:^8.0" --json
 ```
 
-It reads `composer.json`, `package.json`, `pyproject.toml` and `setup.cfg`, the members of workspaces, and the git tags of every clone below the directory. Nothing in them is changed or run. `upgradeorder plan --help` describes every option, and [docs/json.md](docs/json.md) the JSON output.
+For each clone below the directory it reads `composer.json`, `package.json`, `pnpm-workspace.yaml` with its catalogs, `pyproject.toml`, `setup.cfg`, lists for pip such as `requirements.txt` and `requirements-dev.txt`, the members of workspaces, and the git tags. Nothing in them is changed or run. `upgradeorder plan --help` describes every option, and [docs/json.md](docs/json.md) the JSON output.
 
 ### What the answer says
 
 | Part | Meaning |
 |---|---|
 | Wave | Can go now, or after the waves before it. Everything in one wave can be done side by side |
-| Not certain | Something is not known, and the reason is named. It is never called ready or held back |
+| Not certain | Something is not known or not understood, and the reason is named. It is never called ready or held back, also when the wish seems to have nothing to do with it |
 | Held back | It cannot go, also not when it allows newer versions of everything it uses. The packages that are in the way are named, and the repositories that it waits for |
-| Not affected | Installs as it is, and the wish does not reach it |
+| Not affected | Everything in it was understood, it installs as it is, and the wish does not reach it |
+| Not read | A file with dependencies that was found and not used |
 
 The exit code is 0 when every repository has a certain answer, 1 when it failed, 2 for wrong usage, and 3 when something was not read or is not certain.
 
 ### What to know
 
 - Allowed is not tested. The plan is about what the package managers accept, not about whether the code works with the new version.
-- `fetch` sends the names of packages to Packagist, npm and PyPI. A name with the owner of one of your repositories stays here, unless `--include` names it. Private registries are not asked.
+- `fetch` sends the names of packages to Packagist, npm and PyPI. A name stays here when it has the owner of one of your repositories, or when a file of the repository says that it comes from another place: `.npmrc`, `.yarnrc.yml`, `repositories` of Composer, an index or a source of uv, Poetry or pip. When such a place can have every name, all names of that repository stay here that no other repository asks for. `--include` sends them anyway. Private registries are not asked, and settings outside the repositories are not read.
+- An answer for Python is for the version of Python that it names, on Linux with an x86 processor. What is only installed on another system is named and not looked at. The members of a workspace of uv go together, because uv finds one set of versions for all of them.
+- The PHP extensions that new versions need are printed, and not looked up on the machine.
+- `--to "symfony/*:8"` means every 8. An unfinished version, such as a release candidate, is only used where the package manager does that by itself, and the plan says so.
 - The number of a coming release is a guess: the next minor version, or the next patch version before 1.0. The plan prints it, because others depend on it.
 - A package can have more versions than `fetch` reads: of the ones from npm and PyPI it takes the newest, the newest of every minor version and what is asked for exactly. Packages that only match in a few exact versions, such as `boto3` and `aiobotocore`, can end up as not certain.
-- npm does not search for versions that go together, so the plan names the ones to ask for: `needs chart 2.1.0, npm takes 2.3.0 by itself`. It is about npm 11 with `--strict-peer-deps`. What `overrides` change is not looked at.
+- npm does not search for versions that go together, so the plan names the ones to ask for: `needs chart 2.1.0, npm takes 2.3.0 by itself`. It is about npm 11 with `--strict-peer-deps`, also for repositories that use pnpm or Yarn, and it looks at the members of a workspace one by one. What `overrides` change is not looked at. With a range that allows both, npm can stay on the old version. The plan says where: `npm can stay on react 18.3.1 with this range, ^19.0.0 alone cannot`.
 - Requirements that are made by code, such as in `setup.py`, are not read, and the repository is named.
 
 ## Development

@@ -68,7 +68,7 @@ def test_a_directory_without_repositories_fails(work: Work) -> None:
 
 def test_data_that_cannot_be_read_fails(work: Work) -> None:
     work.composer("acme/log", {}, "1.0.0")
-    package = '{"format": 1, "packages": {"composer": {"a/b": {"releases": %s}}}}'
+    package = '{"format": 2, "packages": {"composer": {"a/b": {"releases": %s}}}}'
     for content, message in (
         ("{", "is not JSON"),
         ('{"format": 99}', "was not made by this version"),

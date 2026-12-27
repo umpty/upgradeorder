@@ -207,13 +207,18 @@ class Universe:
 
     def fitting(self, entry: Entry, constraint: str) -> int:
         """An unfinished version only counts by itself when there is nothing else."""
-        only_unfinished = not any(entry.stabilities)
+        allowed = self.versions_for(entry, constraint, unfinished=not any(entry.stabilities))
+        if not allowed and self.rules.falls_back:
+            return self.versions_for(entry, constraint, unfinished=True)
+        return allowed
+
+    def versions_for(self, entry: Entry, constraint: str, *, unfinished: bool) -> int:
         allowed = 0
         for place, version in enumerate(entry.versions, 1):
             release = entry.releases.get(version)
             withdrawn = release and release.deprecated and not self.rules.nested
             if version == UNKNOWN or (
-                self.rules.allows(constraint, version, unfinished=only_unfinished)
+                self.rules.allows(constraint, version, unfinished=unfinished)
                 and (not withdrawn or constraint == f"=={version}")
             ):
                 allowed |= 1 << place

@@ -216,3 +216,20 @@ def test_a_proxy_is_asked_for_a_tunnel_and_nothing_else(monkeypatch: pytest.Monk
 def test_nothing_is_asked_over_an_open_connection(web: Web, address: str) -> None:
     with pytest.raises(WebError, match="has to start with https"):
         web.get(address)
+
+
+def test_the_newest_version_for_every_python_is_read(server: Server, web: Web) -> None:
+    """Version 1.2.3 is the last one for Python 3.10, and is lost among a hundred others."""
+    versions = [f"1.{one // 20}.{one % 20}" for one in range(120)]
+    files = [
+        {
+            "filename": f"frame-{one}-py3-none-any.whl" if place % 2 else f"frame-{one}.tar.gz",
+            "requires-python": ">=3.10" if place <= versions.index("1.2.3") else ">=3.12",
+        }
+        for place, one in enumerate(versions)
+    ]
+    server.pages["/simple/frame/"] = {"versions": versions, "files": files}
+    registry = PyPI(web, server.address)
+    package = registry.fetch("frame")
+    assert package is not None
+    assert {"1.2.3", "1.5.19"} <= {*registry.choose(package, versions)}

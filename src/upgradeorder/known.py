@@ -12,7 +12,7 @@ from pathlib import Path
 from upgradeorder.model import Kind, Package, Release, Requirement
 from upgradeorder.read.values import ReadError, items, parse_json, table, text, texts
 
-FORMAT = 1
+FORMAT = 2
 LARGEST = 512 * 1024 * 1024
 
 
@@ -55,6 +55,9 @@ def packed(package: Package) -> dict[str, object]:
         for part in ("replaces", "provides", "conflicts"):
             if links := getattr(release, part):
                 content[part] = dict(links)
+        for part in ("extensions", "offered"):
+            if names := getattr(release, part):
+                content[part] = list(names)
         if release.deprecated:
             content["deprecated"] = True
         key = json.dumps(content)
@@ -71,13 +74,17 @@ def unpacked(name: str, values: Mapping[str, object]) -> Package:
         replaces, provides, conflicts = (
             tuple(texts(group, part).items()) for part in ("replaces", "provides", "conflicts")
         )
+        extensions, offered = (
+            tuple(one for one in items(group, part) if isinstance(one, str))
+            for part in ("extensions", "offered")
+        )
         requirements = tuple(map(requirement, items(group, "requires")))
         for version in items(group, "versions"):
             if not isinstance(version, str):
                 raise ReadError("holds a version that is not text")
             old = group.get("deprecated") is True
             releases[version] = Release(
-                version, requirements, replaces, provides, conflicts, deprecated=old
+                version, requirements, replaces, provides, conflicts, old, extensions, offered
             )
     unread = [one for one in items(values, "unread") if isinstance(one, str)]
     return Package(name, releases, latest=text(values, "latest"), unread=unread)

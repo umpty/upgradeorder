@@ -16,6 +16,7 @@ class Edit:
     requirement: Requirement
     constraint: str
     wished: bool
+    place: int
 
 
 @dataclass(frozen=True)
@@ -140,7 +141,7 @@ def attempt(
         result = confirmed
     return Possible(
         tuple(
-            Edit(requirements[place], final[place].constraint, wished=place in wished)
+            Edit(requirements[place], final[place].constraint, place in wished, place)
             for place in sorted(wished.keys() | needed.keys())
         ),
         final,

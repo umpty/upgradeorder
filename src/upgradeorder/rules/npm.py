@@ -207,6 +207,7 @@ class NpmRules:
     runtimes = tuple(f"{major}{NEWEST}" for major in range(10, 27))
     pins: tuple[str, ...] = ()
     nested = True
+    falls_back = False
 
     def readable(self, version: str) -> bool:
         try:
@@ -266,6 +267,12 @@ class NpmRules:
 
     def label(self, runtime: str) -> str:
         return runtime.removesuffix(NEWEST)
+
+    def wish(self, constraint: str) -> str:
+        return constraint
+
+    def only_on(self, condition: str, runtime: str) -> tuple[str, ...]:  # noqa: ARG002 (has none)
+        return ()
 
     def runtime_wish(self, constraint: str) -> str:
         return constraint

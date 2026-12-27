@@ -17,6 +17,7 @@ from upgradeorder.model import (
     newest,
     without_extra,
 )
+from upgradeorder.read.sources import EVERYTHING, host
 from upgradeorder.registry.web import WebError
 from upgradeorder.rules.base import RuleError, Rules
 
@@ -24,6 +25,7 @@ AT_ONCE = 32
 MOST_PACKAGES = 20_000
 NOT_THERE = "not there"
 NO_RELEASES = "without releases"
+ELSEWHERE = "declared to come from "
 SAME_OWNER = "same owner as a repository here"
 
 
@@ -40,7 +42,7 @@ class Registry(Protocol):
     def fetch(self, name: str) -> Package | None:
         """All versions of a package, or nothing when the registry does not have it."""
 
-    def choose(self, versions: list[str]) -> list[str]:
+    def choose(self, package: Package, versions: list[str]) -> list[str]:
         """The versions to look at, when there are more than can be looked at."""
 
     def needs(self, package: Package, version: str) -> Release | None:
@@ -73,6 +75,7 @@ def choose_names(
     owners = {owner(name) for name in local} - {None}
     names = Names()
     wanted = {without_extra(need.name) for need in own_needs(mine, rules)}
+    elsewhere = places_of(mine, registry, rules)
     for name in sorted(wanted - local):
         if not registry.is_askable(name):
             continue
@@ -80,9 +83,39 @@ def choose_names(
             names.kept[name] = "excluded"
         elif owner(name) in owners and not any(fnmatchcase(name, one) for one in include):
             names.kept[name] = SAME_OWNER
+        elif name in elsewhere and not any(fnmatchcase(name, one) for one in include):
+            names.kept[name] = f"{ELSEWHERE}{elsewhere[name]}"
         else:
             names.asked.append(name)
     return names
+
+
+def places_of(mine: list[Repository], registry: Registry, rules: Rules) -> dict[str, str]:
+    """The names that a repository takes from another place than this registry.
+
+    A place for certain names counts for everybody. One that can have anything counts for the
+    repository that says so, unless another repository asks the registry for the same name.
+    """
+    here = host(registry.address)
+    wanted = {without_extra(need.name) for need in own_needs(mine, rules)}
+    certain: dict[str, str] = {}
+    anything: dict[str, str] = {}
+    ordinary: set[str] = set()
+    for one in mine:
+        places = [source for source in one.manifest.sources if host(source.address) != here]
+        broad = next((source.address for source in places if source.names == EVERYTHING), None)
+        names = {without_extra(need.name) for need in own_needs([one], rules)}
+        if broad is None:
+            ordinary |= names
+        else:
+            anything |= dict.fromkeys(names, broad)
+        for source in places:
+            if source.names != EVERYTHING:
+                fitting = {
+                    name for name in wanted if any(fnmatchcase(name, part) for part in source.names)
+                }
+                certain |= dict.fromkeys(fitting, source.address)
+    return {name: place for name, place in anything.items() if name not in ordinary} | certain
 
 
 @dataclass(frozen=True)
@@ -180,7 +213,8 @@ class Collector:
                 self.taken[name].add(version)
                 found[name, version] = question.all_versions or found.get((name, version), False)
         for name, place in lowest.items():
-            for version in self.registry.choose(self.order[name][place : self.lowest[name]]):
+            new = self.order[name][place : self.lowest[name]]
+            for version in self.registry.choose(self.packages[name], new):
                 if not self.read.get((name, version), False):
                     found[name, version] = True
             self.lowest[name] = place

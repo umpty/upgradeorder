@@ -4,7 +4,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import replace
 
-from upgradeorder.model import BESIDE, Kind, Manifest, Release, Requirement
+from upgradeorder.model import BESIDE, OVERRIDDEN, Kind, Manifest, Release, Requirement
+from upgradeorder.read import pnpm
 from upgradeorder.read.values import ReadError, items, parse_json, table, text, texts
 from upgradeorder.rules.npm import NpmRules
 
@@ -70,8 +71,26 @@ def release(values: Mapping[str, object], version: str) -> Release:
     return Release(version, tuple(asked), deprecated=bool(values.get("deprecated")))
 
 
-def parse(content: bytes) -> Manifest:
-    values = parse_json(content)
+def with_catalogs(
+    values: Mapping[str, object], shared: pnpm.Workspace
+) -> tuple[Mapping[str, object], set[tuple[str, str]]]:
+    """The file with the versions of the catalogs of pnpm filled in, and for which names."""
+    filled: dict[str, object] = dict(values)
+    found: set[tuple[str, str]] = set()
+    for part in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        given = texts(values, part)
+        for name, one in given.items():
+            if one.startswith(pnpm.CATALOG) and (version := shared.version(name, one)):
+                given[name] = version
+                found.add((name, version))
+        filled[part] = given
+    return filled, found
+
+
+def parse(content: bytes, beside: bytes = b"") -> Manifest:
+    """With pnpm-workspace.yaml beside it, as far as that says something about versions."""
+    shared = pnpm.parse(beside) if beside else pnpm.Workspace()
+    values, shared_names = with_catalogs(parse_json(content), shared)
     asked = requirements(values)
     asked += [
         real_name(Requirement(name, one, Kind.DEVELOPMENT))
@@ -83,17 +102,23 @@ def parse(content: bytes) -> Manifest:
     ]
     kept: list[Requirement] = []
     doubts: list[str] = []
-    for one in asked:
+    incomplete = False
+    for given in asked:
+        is_shared = (given.name, given.constraint) in shared_names
+        one = replace(given, file=pnpm.FILE) if is_shared else given
         if one.condition:
             doubts.append(f"it uses {one.name} under the name {one.condition}")
+            incomplete = incomplete or one.kind != Kind.DEVELOPMENT
         elif NOT_RELEASED.fullmatch(one.constraint):
             kept.append(Requirement(one.name, BESIDE, one.kind))
         elif is_range(one.constraint):
             kept.append(one)
         elif one.kind != Kind.ENGINE:
             doubts.append(f"it takes {one.name} from {one.constraint}, which is not a version")
-    if any(values.get(part) for part in OVERRIDES) or table(values, "pnpm").get("overrides"):
-        doubts.append("it overrides versions of dependencies, and that is not looked at")
+            incomplete = incomplete or one.kind != Kind.DEVELOPMENT
+    settings = table(values, "pnpm")
+    if any(values.get(part) for part in OVERRIDES) or settings.get("overrides") or shared.overrides:
+        doubts.append(OVERRIDDEN)
     return Manifest(
         file=FILE,
         ecosystem=ECOSYSTEM,
@@ -101,6 +126,7 @@ def parse(content: bytes) -> Manifest:
         release=Release(text(values, "version") or "", tuple(kept)),
         lowest_stability=0,
         doubts=tuple(doubts),
+        incomplete=incomplete,
     )
 
 

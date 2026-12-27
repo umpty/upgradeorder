@@ -1,22 +1,39 @@
 """Reads what Python projects ask for, as far as it is written down and not made by code."""
 
+import ast
 import re
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Container, Iterable, Mapping
 from configparser import ConfigParser
 from configparser import Error as ConfigError
 from dataclasses import replace
+from pathlib import PurePosixPath
 
 from packaging.requirements import InvalidRequirement
 from packaging.requirements import Requirement as Written
 
-from upgradeorder.model import BESIDE, Kind, Manifest, Release, Requirement, without_extra
+from upgradeorder.model import (
+    BESIDE,
+    OVERRIDDEN,
+    Kind,
+    Manifest,
+    Release,
+    Requirement,
+    without_extra,
+)
 from upgradeorder.read.values import NothingHereError, ReadError, items, table, text
 from upgradeorder.rules.base import RuleError
 from upgradeorder.rules.python import PythonRules, parse_marker
 
 ECOSYSTEM = "python"
 RULES = PythonRules()
+REQUIREMENTS = "requirements.txt"
+SETUP_NEEDS = {"install_requires", "extras_require", "python_requires", "requires"}
+HARMLESS = re.compile(
+    r"-e\s+\.(?:\[[^]]*\])?/?$|(?:-i|-f|--(?:extra-)?index-url|--find-links|--trusted-host"
+    r"|--no-index|--no-binary|--only-binary|--prefer-binary|--require-hashes|--use-feature)\b"
+    r"|-e\s+file:\.$|\.$"
+)
 OPTIONS = re.compile(r"\s--(?:hash|config-settings|global-option)[=\s].*")
 
 
@@ -30,18 +47,26 @@ class Collected:
     def __init__(self) -> None:
         self.requirements: list[Requirement] = []
         self.doubts: list[str] = []
+        self.incomplete = False
 
-    def add(self, line: str, kind: Kind = Kind.NEEDS, extra: str = "") -> None:
+    def add(self, line: str, kind: Kind = Kind.NEEDS, extra: str = "", *, file: str = "") -> None:
         try:
             one = Written(line)
         except InvalidRequirement as error:
             raise ReadError(f"asks for {line!r}, which is not a requirement") from error
         if one.url:
-            self.doubts.append(f"it takes {one.name} from {one.url}, which is not a version")
+            self.elsewhere(f"it takes {one.name} from {one.url}, which is not a version", kind)
             return
         condition = str(one.marker) if one.marker else ""
-        need = Requirement(one.name, str(one.specifier), kind, condition=condition, extra=extra)
+        need = Requirement(
+            one.name, str(one.specifier), kind, condition=condition, extra=extra, file=file
+        )
         self.include(need, one.extras)
+
+    def elsewhere(self, doubt: str, kind: Kind) -> None:
+        """Something that is needed and that has no version to look at."""
+        self.doubts.append(doubt)
+        self.incomplete = self.incomplete or kind != Kind.DEVELOPMENT
 
     def include(self, need: Requirement, extras: Iterable[str] = ()) -> None:
         if not RULES.is_constraint(need.constraint):
@@ -70,6 +95,7 @@ class Collected:
             release=Release(version, tuple(dict.fromkeys(self.requirements))),
             lowest_stability=0,
             doubts=tuple(self.doubts),
+            incomplete=self.incomplete,
         )
 
 
@@ -86,19 +112,21 @@ def parse_pyproject(content: bytes) -> Manifest:
         values = tomllib.loads(content.decode("utf-8-sig"))
     except UnicodeDecodeError as error:
         raise ReadError("is not UTF-8") from error
-    except (tomllib.TOMLDecodeError, RecursionError) as error:
+    except (ValueError, RecursionError) as error:
         raise ReadError(f"is not TOML: {error}") from error
     tool = table(values, "tool")
     project, poetry = table(values, "project"), table(tool, "poetry")
-    if not project and not poetry:
+    groups, uv = table(values, "dependency-groups"), table(tool, "uv")
+    if not (project or poetry or groups or uv.get("dev-dependencies")):
         raise NothingHereError
     found = Collected()
     if project:
         read_project(project, found)
     if poetry:
         read_poetry(poetry, found, dependencies=not project.get("dependencies"))
-    read_groups(table(values, "dependency-groups"), found)
-    uv = table(tool, "uv")
+    read_groups(groups, found)
+    read_groups(table(table(tool, "pdm"), "dev-dependencies"), found)
+    read_environments(table(table(tool, "hatch"), "envs"), found)
     for line in strings(uv, "dev-dependencies"):
         found.add(line, Kind.DEVELOPMENT)
     sources = table(uv, "sources")
@@ -109,7 +137,9 @@ def parse_pyproject(content: bytes) -> Manifest:
         else:
             found.doubts.append(f"it takes {normal(name)} from another place than the registry")
     if uv.get("override-dependencies") or uv.get("constraint-dependencies"):
-        found.doubts.append("it overrides versions of dependencies, and that is not looked at")
+        found.doubts.append(OVERRIDDEN)
+    if uv.get("conflicts"):
+        found.doubts.append("it says that parts of it do not go together, which is not looked at")
     version = text(project, "version") or text(poetry, "version") or ""
     return found.manifest("pyproject.toml", text(project, "name") or text(poetry, "name"), version)
 
@@ -138,6 +168,15 @@ def read_groups(groups: Mapping[str, object], found: Collected) -> None:
                 raise ReadError(f"has a value in {group} that is not a requirement")
 
 
+def read_environments(environments: Mapping[str, object], found: Collected) -> None:
+    """The tools that Hatch installs. Each environment is one by itself."""
+    for name in environments:
+        for part in ("dependencies", "extra-dependencies"):
+            for line in strings(table(environments, name), part):
+                if "{" not in line:
+                    found.add(line, Kind.DEVELOPMENT, file=f"pyproject.toml, environment {name}")
+
+
 def read_poetry(poetry: Mapping[str, object], found: Collected, *, dependencies: bool) -> None:
     if dependencies:
         optional = {
@@ -164,7 +203,7 @@ def read_poetry_part(
                 raise ReadError(f"asks for {name} in a way that is not understood")
             constraint = text(values, "version")
             if constraint is None:
-                found.doubts.append(f"it takes {name} from another place than the registry")
+                found.elsewhere(f"it takes {name} from another place than the registry", kind)
                 continue
             condition = text(values, "markers") or ""
             if python := text(values, "python"):
@@ -224,8 +263,10 @@ def setting_lines(value: str) -> list[str]:
     return found
 
 
-def parse_requirements(content: bytes) -> Manifest:
-    """A list for pip. Options that lead to other places are named and not followed."""
+def parse_requirements(
+    content: bytes, file: str = "requirements.txt", beside: Container[str] = ()
+) -> Manifest:
+    """A list for pip. Other lists are read when they are beside it, and else named."""
     try:
         lines = re.sub(r"\\\r?\n", " ", content.decode("utf-8-sig")).splitlines()
     except UnicodeDecodeError as error:
@@ -235,14 +276,37 @@ def parse_requirements(content: bytes) -> Manifest:
         line = re.sub(r"(^|\s)#.*$", "", raw).strip()
         if not line:
             continue
+        if HARMLESS.match(line):
+            continue
+        if other := re.match(r"(?:-r|--requirement)[=\s]*(\S+)", line):
+            asked = PurePosixPath(file).parent / other[1]
+            if asked.as_posix() in beside:
+                continue
         if line.startswith("-"):
-            found.doubts.append(f"requirements.txt has the line {line}, which was not followed")
+            found.doubts.append(f"{file} has the line {line}, which was not followed")
             continue
         if re.match(r"[.~/\\]|\w+://|git\+", line):
             found.doubts.append(f"it takes a package from {line}, which is not a version")
             continue
-        found.add(OPTIONS.sub("", line))
-    return found.manifest("requirements.txt", None, "")
+        kind, where = (Kind.NEEDS, "") if file == REQUIREMENTS else (Kind.DEVELOPMENT, file)
+        found.add(OPTIONS.sub("", line), kind, file=where)
+    return found.manifest(REQUIREMENTS, None, "")
+
+
+def setup_adds(content: bytes) -> bool:
+    """Whether setup.py says more than that there is a setup.cfg. It is read and does not run."""
+    try:
+        tree = ast.parse(content)
+    except SyntaxError, ValueError, RecursionError, MemoryError:
+        return True
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (getattr(node.func, "id", "") or getattr(node.func, "attr", "")) == "setup"
+    ]
+    given = [word.arg for call in calls for word in call.keywords]
+    return not calls or any(one is None or one in SETUP_NEEDS for one in given)
 
 
 def release(info: Mapping[str, object], version: str) -> Release:
@@ -277,7 +341,7 @@ def workspaces(content: bytes) -> list[str]:
     """The patterns of directories with more packages in the same repository."""
     try:
         values = tomllib.loads(content.decode("utf-8-sig"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError) as error:
+    except (ValueError, RecursionError) as error:
         raise ReadError("is not TOML") from error
     found = table(table(table(values, "tool"), "uv"), "workspace")
     left_out = [f"!{pattern}" for pattern in strings(found, "exclude")]

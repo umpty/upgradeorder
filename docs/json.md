@@ -34,7 +34,7 @@ A repository always has the fields `repository`, `path`, `ecosystem` (`composer`
 | Field | Content |
 |---|---|
 | `file` | The file with the requirements |
-| `changes` | `package`, `kind`, `from`, `to`, and `wished`: false when it only changes to make the wish possible. `kind` is `require`, `development`, `peer`, `engine`, `platform` or `extra` |
+| `changes` | `package`, `kind`, `from`, `to`, `file`, and `wished`: false when it only changes to make the wish possible. `kind` is `require`, `development`, `peer`, `engine`, `platform` or `extra` |
 | `release` | The number of the release that others wait for, or null |
 | `alreadyInFiles` | True when the files already allow the wish and only the release is missing |
 | `togetherWith` | Repositories that have to go at the same time, because they need each other |
@@ -43,6 +43,14 @@ A repository always has the fields `repository`, `path`, `ecosystem` (`composer`
 | `lowered` | `package`, `from` and `to` of what goes to an older version than today |
 | `holds` | `package`, `at` and `insteadOf`: npm would take the last one, and only the first one works |
 | `bringsAlong` | Versions of a wished package that stay installed below another package |
+| `canStayBehind` | `package`, `at` and `unless`: npm can take that older version for the wider range, and does not when only `unless` is asked for |
+| `lockedWith` | The other members of a workspace of uv, which go at the same time |
+| `extensions` | PHP extensions and libraries that the machine needs now, and did not need before |
+| `platform` | `linux` for Python, the system that the answer is for. Otherwise null |
+| `oldestRuntimeAllowed` | The oldest version of the language that the files allow. It can be older than `runtime` |
+| `refusedOnOldest` | True when it certainly has no solution there. uv refuses the plan until `requires-python` is raised |
+| `onlyElsewhere` | `package` and `systems`: what is only installed on another system, and was not looked at |
+| `unfinished` | `package` and `version`: a trial version of a wished package, because nothing else fits |
 | `rootVersion` | What Composer needs in `COMPOSER_ROOT_VERSION`, or null |
 | `versions` | One complete set of versions with which it can be installed |
 | `noDataAbout` | Packages of which not enough is known |
@@ -53,9 +61,11 @@ A repository always has the fields `repository`, `path`, `ecosystem` (`composer`
 | Field | Content |
 |---|---|
 | `waitsFor` | Repositories here that are held back themselves and have to go first |
+| `lockedWith` | The other members of a workspace of uv, which are held back together |
+| `onlyUnfinished` | `package` and `version`: the only version that fits the wish, which is not finished |
 | `reasons` | See below |
 | `onlyForDevelopment` | True when it can go without its development requirements |
 | `alsoWithoutTheWish` | True when it cannot be installed today either |
 | `onlyAfterTheseReleases` | True when it can be installed today, and not after the releases in this plan |
 
-A reason has `package` and `version`, the one that is in the way, or null and an empty text for the repository itself. `newest` tells whether that is its newest version. `relation` is `needs`, `conflicts` or `replaces`, with `other` and `constraint` for what it asks. `through` lists the packages that bring it.
+A reason has `package` and `version`, the one that is in the way, or null and an empty text for the repository itself. `newest` tells whether that is its newest version. `relation` is `needs`, `conflicts` or `replaces`, with `other` and `constraint` for what it asks. `through` lists the packages that bring it. `member` is the member of a workspace that asks for it, when that is another one than this repository.
