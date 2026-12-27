@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from upgradeorder.plan import Blocked
 from upgradeorder.solver import Fact, Relation
 
-TELLING = {Relation.NEEDS, Relation.CONFLICTS, Relation.REPLACES}
-
 
 @dataclass(frozen=True)
 class Reason:
@@ -24,15 +22,7 @@ class Reason:
 
 
 def reasons(blocked: Blocked) -> list[Reason]:
-    """The requirements that shut the wish out, otherwise everything that the proof used."""
-    newest: dict[tuple[str, str], Fact] = {}
-    for fact in blocked.facts:
-        key = (fact.package, fact.needs)
-        if fact.package and (key not in newest or is_later(fact, newest[key], blocked)):
-            newest[key] = fact
-    about_wish = [fact for fact in newest.values() if fact in blocked.against]
-    others = [fact for fact in blocked.facts if fact.relation in TELLING]
-    shown = about_wish or [fact for fact in newest.values() if fact.relation in TELLING] or others
+    """What is in the way, with the packages that lead to it."""
     paths = routes(blocked.facts)
     own = blocked.repository.manifest.name
     return [
@@ -45,7 +35,7 @@ def reasons(blocked: Blocked) -> list[Reason]:
             fact.constraint,
             route(fact, paths),
         )
-        for fact in shown
+        for fact in blocked.telling
     ]
 
 
@@ -53,11 +43,6 @@ def route(fact: Fact, paths: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
     if fact.through:
         return (*paths.get(fact.through, ()), fact.through)
     return paths.get(fact.package, ())
-
-
-def is_later(first: Fact, second: Fact, blocked: Blocked) -> bool:
-    order = blocked.orders.get(first.package, ())
-    return order.index(first.versions) > order.index(second.versions)
 
 
 def routes(facts: Iterable[Fact]) -> dict[str, tuple[str, ...]]:

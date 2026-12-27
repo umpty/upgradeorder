@@ -200,7 +200,7 @@ def test_a_release_from_before_the_file_existed_is_not_known(django: Work) -> No
     django.python_package("tables", {"1.0.0": {"requires_dist": ["django<5"]}})
     django.python("acme-log", project("acme-log", "tables"), "2.0.0")
     django.python("acme-shop", project("acme-shop", "django>=4.2", "acme-log<2"))
-    assert "what 1 older releases ask for is not known" in django.plan(to=WISH).stdout
+    assert "asks for is not known" in django.plan(to=WISH).stdout
     assert plan(django)["notCertain"][0]["noDataAbout"] == ["acme-log"]
 
 

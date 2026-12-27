@@ -18,6 +18,7 @@ from upgradeorder.solver import Fact, Relation
 from upgradeorder.universe import UNKNOWN, Universe, without_extra
 
 LARGEST_GROUP_TO_SPLIT = 12
+TELLING = frozenset({Relation.NEEDS, Relation.CONFLICTS, Relation.REPLACES})
 NOT_FOR_USERS = frozenset({Kind.DEVELOPMENT, Kind.EXTRA})
 OWN_BUSINESS = frozenset({Kind.DEVELOPMENT, Kind.PLATFORM})
 
@@ -54,9 +55,8 @@ class Blocked:
     facts: tuple[Fact, ...]
     development_only: bool
     broken_today: bool
-    against: frozenset[Fact]
+    telling: tuple[Fact, ...]
     newest: dict[str, str]
-    orders: dict[str, list[str]]
 
 
 @dataclass
@@ -540,16 +540,11 @@ class Planner:
                     facts,
                     development_only=self.works_without_tools(name),
                     broken_today=not isinstance(self.today(name), Installed),
-                    against=frozenset(fact for fact in facts if self.is_against(fact)),
+                    telling=self.telling(facts),
                     newest={
                         fact.package: newest
                         for fact in facts
                         if (newest := self.universe.newest(fact.package))
-                    },
-                    orders={
-                        fact.package: self.universe.entries[fact.package].versions
-                        for fact in facts
-                        if fact.package
                     },
                 )
             )
@@ -564,6 +559,38 @@ class Planner:
                 needed.remove(other)
                 released = without
         return tuple(needed)
+
+    def telling(self, facts: tuple[Fact, ...]) -> tuple[Fact, ...]:
+        """The part of a proof that a person needs.
+
+        First what the newest versions say against the wish, otherwise where two of them
+        contradict each other, and only then everything.
+        """
+        latest: dict[str, int] = {}
+        for fact in facts:
+            if fact.package and fact.relation in TELLING:
+                order = self.universe.entries[fact.package].versions
+                place = order.index(fact.versions)
+                latest[fact.package] = max(place, latest.get(fact.package, 0))
+        now = [
+            fact
+            for fact in facts
+            if fact.relation in TELLING
+            and (
+                not fact.package
+                or self.universe.entries[fact.package].versions.index(fact.versions)
+                == latest[fact.package]
+            )
+        ]
+        against = [fact for fact in now if self.is_against(fact)]
+        clashing = [fact for fact in now if any(self.clash(fact, other) for other in now)]
+        return tuple(against or clashing or now)
+
+    def clash(self, first: Fact, second: Fact) -> bool:
+        if first.needs != second.needs or {first.relation, second.relation} != {Relation.NEEDS}:
+            return False
+        both = self.universe.mask(first.needs, first.constraint)
+        return not both & self.universe.mask(second.needs, second.constraint)
 
     def is_against(self, fact: Fact) -> bool:
         """Tells whether a requirement shuts out every wished version."""

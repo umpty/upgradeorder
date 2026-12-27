@@ -266,8 +266,8 @@ def history(root: Path, directory: Path, manifest: Manifest, reader: Reader) -> 
     if found.unread:
         count, last = len(found.unread), found.unread[-1]
         found.notes.append(
-            f"what {count} older releases ask for is not known, because {reader.file} is missing "
-            f"or cannot be read there, such as {last}"
+            f"what {last} asks for is not known, because {reader.file} is missing or cannot be "
+            f"read there{f', and so for {count - 1} more' if count > 1 else ''}"
         )
     own = [version for version in newest if version not in strangers]
     merged = [version for version in own if versions[version].merged]
