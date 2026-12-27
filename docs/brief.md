@@ -3,60 +3,96 @@
 | Field | Value |
 |---|---|
 | Size | tool |
-| Blueprint | |
+| Blueprint | [cli.md](https://github.com/umpty/handbook/blob/main/blueprints/cli.md) |
 | Stack | python |
 | Owner | ssl |
 
 ## Problem
 
-What is hard, slow or impossible today, and for whom.
+Fifty repositories that use each other have to go to a new version of a framework. Each one can only go when its dependencies allow it, some of those are repositories of your own that first need a release, some need each other, and some are held back by a package that nobody here maintains. People find the order by trying: open a branch, watch the installation fail, read which package is in the way, go there first. The error of a package manager is about one project at one moment. Nothing says beforehand what can go today, what waits for what, and which package from outside to look at first.
 
 ## Users
 
-Who uses this, in what situation, and what they already know.
+Developers who maintain many repositories of their own: a family of Symfony bundles, the services and shared packages of a company, a design system with its applications. They know their package manager and version constraints well.
 
 ## Prior art
 
-The best existing tools for this problem. The free ones are used before writing this. A paid one may be judged from its manual and its reviews, and says so.
+The tools marked as used were run in a container on made up repositories: a chain, a repository that needs two others of which one needs the other, and two that need each other.
 
 | Tool | Used or read | Gets right | Gets wrong | We take |
 |---|---|---|---|---|
-| | | | | |
+| `composer why-not` 2.8 | Used | Names exactly what shuts a version out, also in dependencies | One project. Lists what is in the way today and does not look whether a later version solves it, nor in which order | The wording of who asks for what |
+| RepoHub 1.9 (`@aikotools/repo-maintenance`) | Used, its order on three graphs | Layers over separate npm repositories, and carries the update out | Looks at names and never at versions. Two repositories that need each other disappear from the layers without a word. A repository that needs two others lands in the same layer as the one it has to wait for | Layers that can be done side by side |
+| repoverse 0.1 | Used | `plan` shows an order over many repositories | The graph comes from git submodules or is written by hand, and knows no versions | |
+| Renovate | Read, its manual | Opens the change in every repository | Every repository by itself: a pull request that cannot be installed fails and waits | |
+| Moderne | Read, its manual | Waves of repositories for a migration | Sold as a platform, made for Java, and the waves follow the graph and not the versions | The word wave |
+| Lerna, Nx, Changesets | Read, their manuals | Release order inside one repository | One repository | |
+| caniusepython3 | Read, its manual | "What holds me back" for a whole list of dependencies | Archived, and only for Python 3 | Naming what is in the way |
+
+No tool was found that answers the question for separate repositories with version constraints. That is the result of about twenty searches on GitHub, npm, PyPI, crates.io and the web, and no proof.
 
 ## What makes this one worth using
 
-The one or two things this project does clearly better than everything in the table. If there is nothing, the project is not ready to start.
+1. The order is right. A repository is only called ready when there is a complete set of versions with which it can be installed, found by a complete search over everything the registry has and everything an earlier wave releases. Random plans are followed with the real package managers, and each step has to install, and each step that waits has to fail before its turn.
+2. It says what it does not know. Without data about a package the answer is "not certain", never "ready" and never "held back".
+3. Nothing of a repository runs. Only files and git objects are read.
 
 ## Stack
 
-Why this stack, following [stack.md](https://github.com/umpty/handbook/blob/main/stack.md), and what was ruled out.
+Python: the users are developers, the work is glue between the formats of three package managers, and the rules of Python versions are a library there ([stack.md](https://github.com/umpty/handbook/blob/main/stack.md), step 4). Rust was ruled out because speed is not the point: the budget is met.
 
 ## Scope
 
-What the first release does.
+- `upgradeorder fetch <directory>...` asks the public registry what other packages need, after listing the names, and keeps the answer in one file with its date.
+- `upgradeorder plan <directory>... --to <package>:<version>` prints waves, what is not certain, what is held back and by what, as text or JSON.
 
 ## Non goals
 
-What it will not do.
+- Changing files, opening pull requests, making releases, running tests.
+- Judging whether code works with the new version. Allowed is not tested, and the plan is about what is allowed.
+- Private registries. Their packages are named as not known.
 
 ## Updates
 
-How a user installs this and how they update it, from the table in [updates.md](https://github.com/umpty/handbook/blob/main/updates.md). What is stored, and how it migrates.
+`uv tool install` and `uv tool upgrade` from the `release` branch. The one file that is stored holds a format number. It is a cache: a version that cannot read it asks to run `fetch` again.
 
 ## Budgets
 
+On the reference machine, an Apple M4 Max. `make bench` measures them.
+
 | Budget | Target | Measured by |
 |---|---|---|
-| | | |
+| Start, median of `--version` | under 200 ms | `tests/bench.py` |
+| A plan for 50 repositories over 300 packages | under 10 s | `tests/bench.py` |
+| Memory of that plan | under 500 MB | `tests/bench.py` |
 
 ## Entry points
 
-What takes input from outside and what each is defended against. An application or product keeps this in `docs/architecture.md`.
+| Input | Defended against |
+|---|---|
+| Arguments | Parsed into types before anything is read |
+| Files of a repository | Read as data up to 16 MB, never run and never followed through a symbolic link. A file that the package manager would refuse is named as not read |
+| Clones | Read with git commands that only look objects up. Hooks, filters, signature programs, file watchers and fetching of missing objects are off, also when the clone asks for them |
+| The data file | Checked for its format. It is written beside the old one and renamed |
+| The registry | Only over https, through the proxy of the system when there is one, without following it to another host, up to 128 MB for an answer. Names are sent only after a yes. Names with the owner of a repository here are taken to be private |
+| Names and versions in the output | Control characters, invisible characters and credentials in addresses are written out or hidden |
+
+## Choices
+
+- **A complete search.** Version constraints with ranges, conflicts and replacements cannot be answered by looking at one edge at a time. The solver learns from every dead end, so "held back" is a proof and not the end of patience. When it needs too many steps it says "not certain".
+- **Adding a release never takes a possibility away** for Composer and Python, so letting every repository go as soon as it can gives the shortest order, and no other order has to be tried. npm takes the newest version without searching, so there a release can get in the way of a repository that nobody changes. Those are tried again after the last wave and named.
+- **For npm the tree is built the way npm does it**: by depth and then by name, each copy as high as it can go. The combinations at the top are searched, and what is below follows from them. When a proof depends on that order, the answer is "not certain" and not "held back".
+- **Widening before moving.** The advice is always to allow the new version beside the old one. Such a release breaks nothing, so the repositories that are not ready keep working.
+- **The number of the next release is an assumption**: the next minor version, or the next patch version before 1.0. It is printed, because the plan depends on it.
 
 ## Deviations
 
-From the blueprint, each with its reason.
+None from the blueprint.
 
 ## Done
 
-How we know the first release is good enough: concrete, checkable statements.
+- Random plans for each package manager are followed by the real one: every step installs, every waiting step fails before its turn, everything held back cannot be installed with any change of its own.
+- The rules for versions agree with the real libraries on a million random pairs.
+- The order for a public family of packages is checked with the real package manager.
+- Nothing runs from a hostile clone, on Linux and macOS.
+- Every option, exit code and JSON field is documented and tested.

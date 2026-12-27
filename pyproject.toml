@@ -10,7 +10,9 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Typing :: Typed",
 ]
-dependencies = []
+dependencies = [
+    "packaging>=26.4",
+]
 
 [project.urls]
 Repository = "https://github.com/umpty/upgradeorder"

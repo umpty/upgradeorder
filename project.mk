@@ -1,0 +1,21 @@
+WORLDS ?= 20
+SEED ?= 0
+
+.PHONY: bench prove prove-rules prove-composer prove-npm prove-python
+
+prove: prove-rules prove-composer prove-npm prove-python
+
+prove-rules:
+	uv run python -m tests.prove.rules --seed $(SEED)
+
+prove-composer:
+	uv run python -m tests.prove.composer --worlds $(WORLDS) --seed $(SEED)
+
+prove-npm:
+	uv run python -m tests.prove.npm --worlds $(WORLDS) --seed $(SEED)
+
+prove-python:
+	uv run python -m tests.prove.python --worlds $(WORLDS) --seed $(SEED)
+
+bench:
+	uv run python -m tests.bench

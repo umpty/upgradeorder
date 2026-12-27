@@ -1,2 +1,1 @@
-def greet(name: str) -> str:
-    return f"hello, {name}"
+"""Tells in which order repositories that depend on each other can go to a new version."""

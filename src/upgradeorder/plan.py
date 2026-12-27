@@ -1,0 +1,674 @@
+"""Puts repositories in the order in which they can go.
+
+A repository goes when it can be installed with the wish, using only versions that exist or that an
+earlier step releases. Adding a release never makes an installation impossible, so taking every
+repository as soon as it can go gives the shortest order.
+"""
+
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
+
+from upgradeorder.attempt import Edit, Goal, Impossible, Possible, Subject, attempt, wished_edits
+from upgradeorder.model import (
+    BESIDE,
+    Kind,
+    Package,
+    Release,
+    Repository,
+    Requirement,
+    Wish,
+    without_extra,
+)
+from upgradeorder.resolve import Installed, Stuck, resolve
+from upgradeorder.rules.base import Rules
+from upgradeorder.scan import published
+from upgradeorder.solver import Fact, Relation
+from upgradeorder.universe import UNKNOWN, Universe
+
+LARGEST_GROUP_TO_SPLIT = 12
+TELLING = frozenset({Relation.NEEDS, Relation.CONFLICTS, Relation.REPLACES})
+NOT_FOR_USERS = frozenset({Kind.DEVELOPMENT, Kind.EXTRA})
+OWN_BUSINESS = frozenset({Kind.DEVELOPMENT, Kind.PLATFORM})
+
+
+class WishError(Exception):
+    """The wish cannot be about anything that was read."""
+
+
+@dataclass(frozen=True)
+class Move:
+    """What one repository has to do, and the versions it is then installed with."""
+
+    repository: Repository
+    edits: tuple[Edit, ...]
+    release: str | None
+    unreleased: bool
+    versions: dict[str, str]
+    uses: tuple[str, ...]
+    runtime: str | None
+    runtime_today: str | None
+    lowered: tuple[tuple[str, str, str], ...]
+    itself: str | None
+    guessed: tuple[str, ...] = ()
+    doubts: tuple[str, ...] = ()
+    together: tuple[str, ...] = ()
+    held: tuple[tuple[str, str, str], ...] = ()
+    beside: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Blocked:
+    repository: Repository
+    waits_for: tuple[str, ...]
+    facts: tuple[Fact, ...]
+    development_only: bool
+    broken_today: bool
+    broken_later: bool
+    telling: tuple[Fact, ...]
+    newest: dict[str, str]
+
+
+@dataclass
+class Plan:
+    """The answer for the repositories of one package manager."""
+
+    ecosystem: str
+    wish: Wish
+    targets: tuple[str, ...] = ()
+    left_alone: tuple[str, ...] = ()
+    waves: list[tuple[Move, ...]] = field(default_factory=list)
+    unsure: list[Move] = field(default_factory=list)
+    blocked: list[Blocked] = field(default_factory=list)
+    unaffected: list[Repository] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Options:
+    development: bool = True
+
+
+def without_extras(edits: tuple[Edit, ...]) -> tuple[Edit, ...]:
+    """An extra is written on the line of its package, so it changes along with that."""
+    changed = {(without_extra(edit.requirement.name), edit.constraint) for edit in edits}
+    return tuple(
+        edit
+        for edit in edits
+        if "[" not in edit.requirement.name
+        or (without_extra(edit.requirement.name), edit.constraint) not in changed
+        or not any(
+            other.requirement.name == without_extra(edit.requirement.name) for other in edits
+        )
+    )
+
+
+class Planner:
+    def __init__(
+        self,
+        rules: Rules,
+        repositories: Iterable[Repository],
+        packages: Iterable[Package],
+        wish: Wish,
+        options: Options = Options(),
+    ) -> None:
+        self.rules = rules
+        self.wish = wish
+        self.repositories = {self.key(one): one for one in repositories}
+        self.numbers = {name: self.next_number(one) for name, one in self.repositories.items()}
+        self.requirements = {
+            name: tuple(
+                requirement
+                for requirement in one.manifest.release.requirements
+                if options.development or requirement.kind not in NOT_FOR_USERS
+            )
+            for name, one in self.repositories.items()
+        }
+        self.doubts = self.leave_out_strangers()
+        self.universe = Universe(
+            rules,
+            [*(one for one in packages if one.name not in self.repositories), *self.own_packages()],
+            {
+                name: published(one.manifest, self.numbers[name])
+                for name, one in self.repositories.items()
+            },
+            {
+                requirement.constraint
+                for asked in self.requirements.values()
+                for requirement in asked
+                if requirement.kind == Kind.PLATFORM and rules.readable(requirement.constraint)
+            },
+            uses_runtime=not rules.nested or fnmatchcase(rules.runtime, wish.pattern),
+        )
+        for asked in self.requirements.values():
+            self.universe.ensure(requirement.name for requirement in asked)
+        self.plan = Plan(rules.ecosystem, wish)
+        self.goal = self.find_goal()
+        self.released: frozenset[str] = frozenset()
+        self.linked = frozenset(
+            without_extra(one.name)
+            for asked in self.requirements.values()
+            for one in asked
+            if one.constraint == BESIDE
+        )
+
+    def leave_out_strangers(self) -> dict[str, tuple[str, ...]]:
+        """A package from a directory beside it is only known when that directory was read."""
+        doubts = {}
+        for name, asked in self.requirements.items():
+            strangers = {
+                one.name
+                for one in asked
+                if one.constraint == BESIDE and without_extra(one.name) not in self.repositories
+            }
+            self.requirements[name] = tuple(one for one in asked if one.name not in strangers)
+            doubts[name] = (
+                *self.repositories[name].manifest.doubts,
+                *(
+                    f"it takes {one} from a directory that was not read"
+                    for one in sorted(strangers)
+                ),
+            )
+        return doubts
+
+    def key(self, repository: Repository) -> str:
+        return repository.manifest.name or f"({repository.path})"
+
+    def next_number(self, repository: Repository) -> str:
+        taken = {release.version for release in repository.released} | {*repository.unread}
+        number = self.rules.next_release(repository.latest or "0.0.0")
+        while number in taken:
+            number = self.rules.next_release(number)
+        return number
+
+    def own_packages(self) -> list[Package]:
+        """Our own packages with their releases. Without a release nothing is known about them."""
+        return [
+            Package(
+                name,
+                {release.version: release for release in one.released},
+                bool(one.released or one.unread),
+                unread=list(one.unread),
+            )
+            for name, one in self.repositories.items()
+        ]
+
+    def find_goal(self) -> Goal:
+        """The packages that the wish is about: those that have such a version."""
+        runtime = self.rules.runtime
+        if fnmatchcase(runtime, self.wish.pattern):
+            constraint = self.rules.runtime_wish(self.wish.constraint)
+            if not self.universe.mask(runtime, constraint):
+                raise WishError(f"no known version of {runtime} is allowed by {constraint}")
+            self.plan.targets = (runtime,)
+            return Goal({runtime: constraint})
+        constraint = self.wish.constraint
+        targets, left_alone = [], []
+        for name, entry in sorted(self.universe.entries.items()):
+            if not fnmatchcase(name, self.wish.pattern) or name == runtime:
+                continue
+            if self.universe.mask(name, constraint) & ~self.gate(name):
+                targets.append(name)
+            elif entry.known:
+                left_alone.append(name)
+        if not targets:
+            known = f", which {', '.join(left_alone)} does not have" if left_alone else ""
+            raise WishError(f"nothing that was read asks for {self.wish}{known}")
+        self.plan.targets = tuple(targets)
+        self.plan.left_alone = tuple(left_alone)
+        flag = self.rules.stability_flag(constraint)
+        return Goal(
+            dict.fromkeys(targets, constraint),
+            {} if flag is None else dict.fromkeys(targets, flag),
+        )
+
+    def gate(self, name: str) -> int:
+        entry = self.universe.entries[name]
+        return entry.bit(entry.planned) if entry.planned else 0
+
+    def solve(self) -> Plan:
+        waiting: dict[str, frozenset[str] | None] = {}
+        for name in self.repositories:
+            if self.is_affected(name):
+                waiting[name] = None
+            else:
+                self.plan.unaffected.append(self.repositories[name])
+        self.assume(waiting)
+        certain = {name for name in waiting if not self.doubts[name]}
+        while True:
+            alone = self.next_wave(waiting, certain)
+            rest = [name for name in waiting if name in certain and name not in alone]
+            groups = list(self.next_groups(rest))
+            if not alone and not groups:
+                break
+            self.accept(alone, groups, waiting)
+        self.explain(list(waiting))
+        if self.rules.nested:
+            self.look_back()
+        self.plan.left_alone = tuple(name for name in self.plan.left_alone if name in self.used())
+        return self.plan
+
+    def look_back(self) -> None:
+        """npm does not search, so a release of our own can get in the way of a repository that
+        nothing else changes for."""
+        for repository in tuple(self.plan.unaffected):
+            name = self.key(repository)
+            subject = self.subject(name, Goal())
+            after = resolve(
+                self.universe, subject.question(subject.requirements, self.released, guess=False)
+            )
+            if isinstance(after, Installed) or not isinstance(self.today(name), Installed):
+                continue
+            self.plan.unaffected.remove(repository)
+            answer = Impossible(after.facts, after.too_hard)
+            if doubt := self.doubt(name, answer):
+                self.plan.unsure.append(self.not_known(name, doubt))
+            else:
+                self.plan.blocked.append(self.blocked(name, (), after.facts, broken_later=True))
+
+    def used(self) -> set[str]:
+        """The packages that matter for the answer, and not all that could have."""
+        moves = [move for wave in self.plan.waves for move in wave] + self.plan.unsure
+        found = {name for move in moves for name in move.versions}
+        return found | {one.name for asked in self.requirements.values() for one in asked}
+
+    def assume(self, names: Iterable[str]) -> None:
+        """Until a repository goes, its planned release is taken to allow the wish."""
+        for name in names:
+            repository = self.repositories[name]
+            asked = published(repository.manifest, self.numbers[name]).requirements
+            widened = tuple(
+                replace(one, constraint=self.rules.widened(one.constraint, wish))
+                if (wish := self.goal.targets.get(one.name))
+                and not self.universe.mask(one.name, one.constraint)
+                & self.universe.mask(one.name, wish)
+                else one
+                for one in asked
+            )
+            self.set_release(name, widened)
+
+    def set_release(self, name: str, requirements: tuple[Requirement, ...]) -> None:
+        release = published(self.repositories[name].manifest, self.numbers[name])
+        kept = tuple(one for one in requirements if one.kind not in OWN_BUSINESS)
+        self.universe.plan_release(name, replace(release, requirements=kept))
+
+    def try_one(
+        self, name: str, released: frozenset[str], *, guess: bool = False
+    ) -> Possible | Impossible:
+        return attempt(self.subject(name, self.goal), released, guess=guess)
+
+    def subject(self, name: str, goal: Goal) -> Subject:
+        lowest = self.repositories[name].manifest.lowest_stability
+        return Subject(self.universe, name, self.requirements[name], lowest, goal)
+
+    def is_affected(self, name: str) -> bool:
+        """Tells whether the wish can reach this repository at all."""
+        if self.rules.runtime in self.goal.targets:
+            return True
+        reached = {name}
+        waiting = [requirement.name for requirement in self.requirements[name]]
+        while waiting:
+            if (one := waiting.pop()) in reached:
+                continue
+            if one in self.goal.targets or UNKNOWN in self.universe.entries[one].versions:
+                return True
+            reached.add(one)
+            waiting += self.universe.asked_by(one)
+        return False
+
+    def next_wave(
+        self, waiting: dict[str, frozenset[str] | None], certain: set[str]
+    ) -> dict[str, Possible]:
+        """Tries the repositories for which something changed since the last time."""
+        found = {}
+        for name, needed in waiting.items():
+            nothing_new = needed is not None and not needed & self.released
+            if name not in certain or (nothing_new and not self.rules.nested):
+                continue
+            result = self.try_one(name, self.released)
+            if isinstance(result, Possible):
+                found[name] = result
+            else:
+                waiting[name] = result.waits_for
+        return found
+
+    def next_groups(self, names: list[str]) -> Iterator[dict[str, Possible]]:
+        """Repositories that need each other, in the smallest groups that can go at once."""
+        while group := self.supporting(names):
+            while smaller := self.smaller_group(group):
+                group = smaller
+            yield group
+            names = [name for name in names if name not in group]
+
+    def supporting(self, names: list[str], *, guess: bool = False) -> dict[str, Possible]:
+        """The largest part of these that can go when all of that part is released."""
+        self.assume(names)
+        group = list(names)
+        asked: dict[str, tuple[Requirement, ...]] = {}
+        while group:
+            released = self.released | {
+                name for name in group if self.is_released(name) or name in self.linked
+            }
+            found = {}
+            for name in group:
+                result = self.try_one(name, released, guess=guess)
+                if isinstance(result, Possible):
+                    found[name] = result
+            now = {name: result.requirements for name, result in found.items()}
+            if len(found) == len(group) and now == asked:
+                return found
+            for name, requirements in now.items():
+                self.set_release(name, requirements)
+            group = list(found)
+            asked = now
+        return {}
+
+    def is_released(self, name: str) -> bool:
+        """Tells whether the planned release of a repository differs from its last one."""
+        repository = self.repositories[name]
+        planned = self.universe.entries[name].releases[self.numbers[name]]
+        last = next((one for one in repository.released if one.version == repository.latest), None)
+        if last is None:
+            return repository.latest is not None
+        return set(planned.requirements) != set(last.requirements)
+
+    def smaller_group(self, group: dict[str, Possible]) -> dict[str, Possible] | None:
+        """A part of the group that does not need the rest of it."""
+        for part in sorted(self.closed_parts(group), key=len):
+            if len(part) < len(group) and (found := self.supporting(part)):
+                return found
+        if 1 < len(group) <= LARGEST_GROUP_TO_SPLIT:
+            for left_out in group:
+                if found := self.supporting([name for name in group if name != left_out]):
+                    return found
+        return None
+
+    def closed_parts(self, group: dict[str, Possible]) -> list[list[str]]:
+        """For every repository the ones it needs, and the ones that those need."""
+        uses = {
+            name: [
+                other
+                for other in group
+                if other != name and self.uses_planned(result.installed, other)
+            ]
+            for name, result in group.items()
+        }
+        parts = set()
+        for name in group:
+            reached: set[str] = set()
+            waiting = [name]
+            while waiting:
+                if (one := waiting.pop()) not in reached:
+                    reached.add(one)
+                    waiting += uses[one]
+            parts.add(frozenset(reached))
+        return [[name for name in group if name in part] for part in parts]
+
+    def uses_planned(self, installed: Installed, name: str) -> bool:
+        """Tells whether the planned release of a repository is in it, at the top or below."""
+        number = self.numbers[name]
+        return installed.versions.get(name) == number or (name, number) in installed.below
+
+    def accept(
+        self,
+        alone: dict[str, Possible],
+        groups: list[dict[str, Possible]],
+        waiting: dict[str, frozenset[str] | None],
+    ) -> None:
+        moves = []
+        for name, result in alone.items():
+            move = self.move(name, result)
+            if self.does_nothing(move):
+                self.plan.unaffected.append(move.repository)
+            else:
+                moves.append(move)
+        released = {self.key(move.repository) for move in moves if move.release}
+        released |= self.linked & alone.keys()
+        for group in groups:
+            for name, result in group.items():
+                self.set_release(name, result.requirements)
+            together = {name for name in group if self.is_released(name) or name in self.linked}
+            released |= together
+            for name, result in group.items():
+                move = self.move(name, result, released=self.released | together)
+                others = tuple(self.repositories[one].name for one in group if one != name)
+                moves.append(replace(move, together=others))
+        for name, result in alone.items():
+            self.set_release(name, result.requirements)
+        self.released |= released
+        for name in (*alone, *(name for group in groups for name in group)):
+            del waiting[name]
+        if moves:
+            self.plan.waves.append(tuple(moves))
+
+    def does_nothing(self, move: Move) -> bool:
+        return (
+            not (move.edits or move.release or self.goal.targets.keys() & move.versions.keys())
+            and self.rules.runtime not in self.goal.targets
+        )
+
+    def move(
+        self,
+        name: str,
+        result: Possible,
+        *,
+        released: frozenset[str] | None = None,
+        unsure: bool = False,
+    ) -> Move:
+        repository = self.repositories[name]
+        before = self.today(name)
+        versions = {
+            other: version
+            for other, version in result.installed.versions.items()
+            if other not in {name, self.rules.runtime} and version != UNKNOWN and "[" not in other
+        }
+        published_edits = any(edit.requirement.kind not in OWN_BUSINESS for edit in result.edits)
+        needed = self.needs_release(name, result.requirements, released or self.released)
+        release = self.numbers[name] if needed else None
+        itself = any(
+            one.name == name
+            for other, version in versions.items()
+            for one in self.asked(other, version)
+        )
+        return Move(
+            repository=repository,
+            edits=without_extras(result.edits),
+            release=release,
+            unreleased=release is not None and not published_edits,
+            versions=versions,
+            uses=tuple(
+                sorted(other for other in versions if self.uses_planned_name(other, versions))
+            ),
+            runtime=self.lowest_runtime(result.installed),
+            runtime_today=self.lowest_runtime(before) if isinstance(before, Installed) else None,
+            lowered=self.lowered(before, versions),
+            itself=self.numbers[name] if itself else None,
+            guessed=result.installed.guessed if unsure else (),
+            doubts=(*self.doubts[name], *result.installed.doubts),
+            held=result.installed.held,
+            beside=self.outside_wish(result.installed),
+        )
+
+    def outside_wish(self, installed: Installed) -> tuple[str, ...]:
+        """Copies of the wished packages in another version, for the use of one package."""
+        return tuple(
+            f"{name} {version}"
+            for name, version in installed.below
+            if name in self.goal.targets
+            and version != installed.versions.get(name)
+            and not self.rules.allows(self.goal.targets[name], version)
+        )
+
+    def asked(self, name: str, version: str) -> tuple[Requirement, ...]:
+        release = self.universe.entries[name].releases.get(version)
+        return release.requirements if release else ()
+
+    def uses_planned_name(self, name: str, versions: dict[str, str]) -> bool:
+        return name in self.numbers and versions[name] == self.numbers[name]
+
+    def lowest_runtime(self, installed: Installed) -> str | None:
+        version = installed.versions.get(self.rules.runtime)
+        return self.rules.label(version) if version else None
+
+    def needs_release(
+        self, name: str, requirements: tuple[Requirement, ...], released: frozenset[str]
+    ) -> bool:
+        """Tells whether others wait for a release: the last one asks for something else."""
+        repository = self.repositories[name]
+        last = next((one for one in repository.released if one.version == repository.latest), None)
+        if last is None:
+            return repository.latest is not None
+        now = {one for one in requirements if one.kind not in OWN_BUSINESS}
+        return now != set(last.requirements) and not self.last_release_will_do(name, last, released)
+
+    def last_release_will_do(self, name: str, last: Release, released: frozenset[str]) -> bool:
+        if wished_edits(self.universe, last.requirements, self.goal):
+            return False
+        question = self.subject(name, self.goal).question(last.requirements, released, guess=False)
+        return isinstance(resolve(self.universe, question), Installed)
+
+    def lowered(
+        self, before: Installed | Stuck, versions: dict[str, str]
+    ) -> tuple[tuple[str, str, str], ...]:
+        """Packages that go to an older version than they would have without the wish."""
+        if not isinstance(before, Installed):
+            return ()
+        found = []
+        for other, version in sorted(versions.items()):
+            old = before.versions.get(other, UNKNOWN)
+            order = self.universe.entries[other].versions
+            if old != UNKNOWN and order.index(version) < order.index(old):
+                found.append((other, old, version))
+        return tuple(found)
+
+    def today(self, name: str) -> Installed | Stuck:
+        """What is installed now, without the wish and without any new release."""
+        subject = self.subject(name, Goal())
+        question = subject.question(subject.requirements, frozenset(), guess=False)
+        return resolve(self.universe, question)
+
+    def explain(self, names: list[str]) -> None:
+        """Parts what is left into what is not known and what is certainly in the way."""
+        unsure = self.supporting(names, guess=True)
+        for name, result in unsure.items():
+            self.plan.unsure.append(self.move(name, result, unsure=True))
+        held = [name for name in names if name not in unsure]
+        for name in held:
+            self.set_release(name, ())
+        everything = self.released | frozenset(names)
+        for name in held:
+            answer = self.try_one(name, everything, guess=True)
+            waits_for: tuple[str, ...] = ()
+            facts: tuple[Fact, ...] = ()
+            if isinstance(answer, Possible):
+                waits_for = self.really_needed(name, held, answer.installed)
+            elif doubt := self.doubt(name, answer):
+                self.plan.unsure.append(self.not_known(name, doubt))
+                continue
+            else:
+                facts = answer.facts
+            self.plan.blocked.append(self.blocked(name, waits_for, facts))
+
+    def blocked(
+        self,
+        name: str,
+        waits_for: tuple[str, ...],
+        facts: tuple[Fact, ...],
+        *,
+        broken_later: bool = False,
+    ) -> Blocked:
+        return Blocked(
+            self.repositories[name],
+            waits_for,
+            facts,
+            development_only=not broken_later and self.works_without_tools(name),
+            broken_today=not broken_later and not isinstance(self.today(name), Installed),
+            broken_later=broken_later,
+            telling=self.telling(facts),
+            newest={
+                fact.package: newest
+                for fact in facts
+                if (newest := self.universe.newest(fact.package))
+            },
+        )
+
+    def really_needed(self, name: str, held: list[str], installed: Installed) -> tuple[str, ...]:
+        """The repositories without whose release it stays impossible, whatever they need."""
+        needed = [one for one in held if one != name and self.uses_planned(installed, one)]
+        released = self.released | (frozenset(self.repositories) - frozenset(held)) | {*needed}
+        for other in tuple(needed):
+            without = released - {other}
+            if isinstance(self.try_one(name, without, guess=True), Possible):
+                needed.remove(other)
+                released = without
+        return tuple(needed)
+
+    def telling(self, facts: tuple[Fact, ...]) -> tuple[Fact, ...]:
+        """The part of a proof that a person needs.
+
+        First what the newest versions say against the wish, otherwise where two of them
+        contradict each other, then what npm stops at below them, and only then everything.
+        """
+        latest: dict[str, int] = {}
+        for fact in facts:
+            if fact.package and fact.relation in TELLING:
+                order = self.universe.entries[fact.package].versions
+                place = order.index(fact.versions)
+                latest[fact.package] = max(place, latest.get(fact.package, 0))
+        now = [
+            fact
+            for fact in facts
+            if fact.relation in TELLING
+            and (
+                not fact.package
+                or self.universe.entries[fact.package].versions.index(fact.versions)
+                == latest[fact.package]
+            )
+        ]
+        against = [fact for fact in now if self.is_against(fact)]
+        clashing = [fact for fact in now if any(self.clash(fact, other) for other in now)]
+        deeper = [fact for fact in now if fact.through]
+        return tuple(against or clashing or deeper or now)
+
+    def clash(self, first: Fact, second: Fact) -> bool:
+        if first.needs != second.needs or {first.relation, second.relation} != {Relation.NEEDS}:
+            return False
+        both = self.universe.mask(first.needs, first.constraint)
+        return not both & self.universe.mask(second.needs, second.constraint)
+
+    def is_against(self, fact: Fact) -> bool:
+        """Tells whether a requirement shuts out every wished version."""
+        wish = self.goal.targets.get(fact.needs)
+        if wish is None or fact.relation not in {Relation.NEEDS, Relation.CONFLICTS}:
+            return False
+        wanted = self.universe.mask(fact.needs, wish)
+        named = self.universe.mask(fact.needs, fact.constraint)
+        return not (wanted & ~named if fact.relation == Relation.CONFLICTS else wanted & named)
+
+    def doubt(self, name: str, result: Impossible) -> str | None:
+        """Why an answer that nothing is possible is not to be trusted."""
+        if result.too_hard:
+            return "there are too many combinations to try, so nothing was decided"
+        unasked = [fact.needs for fact in result.facts if fact.relation == Relation.NOT_ASKED]
+        if unasked:
+            return f"{unasked[0]} would fit in place of another package, and nothing asks for it"
+        if any(fact.by_order for fact in result.facts):
+            return "whether npm can install it depends on the order in which it puts packages"
+        accepts_all = self.repositories[name].manifest.lowest_stability == 0
+        if accepts_all and self.rules.ecosystem == "composer":
+            return "it accepts branches (minimum-stability dev), and only releases are looked at"
+        return None
+
+    def not_known(self, name: str, doubt: str) -> Move:
+        repository = self.repositories[name]
+        doubts = (*self.doubts[name], doubt)
+        return Move(repository, (), None, False, {}, (), None, None, (), None, (), doubts)
+
+    def works_without_tools(self, name: str) -> bool:
+        everything = self.requirements[name]
+        self.requirements[name] = tuple(one for one in everything if one.kind not in NOT_FOR_USERS)
+        try:
+            return len(self.requirements[name]) < len(everything) and isinstance(
+                self.try_one(name, self.released), Possible
+            )
+        finally:
+            self.requirements[name] = everything
