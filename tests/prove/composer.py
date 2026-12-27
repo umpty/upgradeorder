@@ -2,6 +2,7 @@
 
 import json
 import random
+import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -175,7 +176,8 @@ class ComposerWorld:
                             "type": "metapackage",
                         }
         (place / "packages.json").write_text(json.dumps({"packages": packages}))
-        full = next((one for one in PHPS if one.startswith(step["runtime"])), step["runtime"])
+        runtime = step["runtime"] or PHPS[-1]
+        full = next((one for one in PHPS if one.startswith(runtime)), runtime)
         settings = {
             "config": {"platform": {"php": full}},
             "repositories": [{"type": "composer", "url": place.as_uri()}, {"packagist.org": False}],
@@ -205,13 +207,14 @@ class ComposerWorld:
         return new
 
     def possible(self, name: str, _released: Published) -> Iterator[Json]:
+        """Everything that is allowed today, and everything that is newer."""
         new = copied(self.files[name])
         for part in ("require", "require-dev"):
             for other, constraint in new.get(part, {}).items():
                 if other in FRAME:
                     new[part][other] = f"{constraint} || {WISH}"
-                elif other in OTHERS and "1" in constraint:
-                    new[part][other] = f"{constraint} || >=2.0"
+                elif other in OTHERS and (lowest := re.search(r"\d+(\.\d+)?", constraint)):
+                    new[part][other] = f"{constraint} || >={lowest[0]}"
                 elif other in LOCALS:
                     new[part][other] = f"{constraint} || >=1.2"
                 elif other == "php":

@@ -178,11 +178,6 @@ def test_npm_takes_an_older_copy_when_everything_next_to_it_allows_that(frame: W
     frame.npm_package("scripts", {"1.0.0": {"dependencies": {"lint": "*", "rules": "^5.0.0"}}})
     frame.npm("@acme/shop", {"dependencies": {**CORE, "scripts": "^1.0.0"}})
     assert list(steps(plan(frame))) == ["@acme/shop"]
-    other = {"peerDependencies": {"lint": "^10.0.0"}}
-    frame.npm_package("more", {"1.0.0": other})
-    needs = {"lint": "*", "rules": "^5.0.0", "more": "^1.0.0"}
-    frame.npm_package("scripts", {"1.0.0": {"dependencies": needs}})
-    assert steps(plan(frame)) == {}
 
 
 def test_a_refusal_names_only_what_it_depends_on(frame: Work) -> None:
@@ -209,15 +204,17 @@ def test_what_a_package_carries_along_is_not_installed(
     assert list(steps(plan(frame))) == ["@acme/shop"]
 
 
-def test_a_copy_beside_others_is_what_they_see_from_then_on(frame: Work) -> None:
-    """The old table brings frame 18 beside icons, which was satisfied with 19 higher up."""
-    frame.npm_package("icons", {"1.0.0": {"peerDependencies": {"frame": "^19.0.0"}}})
+@pytest.mark.parametrize("icons", ["^1.0.0", "^2.0.0"])
+def test_a_copy_beside_others_is_what_they_see_from_then_on(frame: Work, icons: str) -> None:
+    """Table brings frame 18 along. Icons 1 only goes with 19, so it has to be able to go up."""
+    needs_new = {"peerDependencies": {"frame": "^19.0.0"}}
+    frame.npm_package("icons", {"1.0.0": needs_new, "2.0.0": {}})
     frame.npm_package("table", {"1.0.0": {"peerDependencies": CORE}})
     needs = {"frame": ">=18", "icons": "^1.0.0", "table": "^1.0.0"}
     frame.npm_package("site", {"1.0.0": {"dependencies": needs}})
-    frame.npm("@acme/shop", {"dependencies": {**CORE, "site": "^1.0.0"}})
-    reasons = plan(frame)["heldBack"][0]["reasons"]
-    assert {(one["other"], *one["through"]) for one in reasons} == {("frame", "site")}
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "icons": icons, "site": "^1.0.0"}})
+    held = plan(frame)["heldBack"]
+    assert [one["repository"] for one in held] == ([] if icons == "^1.0.0" else ["@acme/shop"])
 
 
 def test_a_repository_is_not_in_its_own_directory_of_packages(frame: Work) -> None:

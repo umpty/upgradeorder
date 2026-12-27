@@ -63,7 +63,7 @@ It reads `composer.json`, `package.json`, `pyproject.toml` and `setup.cfg`, the 
 |---|---|
 | Wave | Can go now, or after the waves before it. Everything in one wave can be done side by side |
 | Not certain | Something is not known, and the reason is named. It is never called ready or held back |
-| Held back | No change of its own lets it go. The packages that are in the way are named, and the repositories that it waits for |
+| Held back | It cannot go, also not when it allows newer versions of everything it uses. The packages that are in the way are named, and the repositories that it waits for |
 | Not affected | Installs as it is, and the wish does not reach it |
 
 The exit code is 0 when every repository has a certain answer, 1 when it failed, 2 for wrong usage, and 3 when something was not read or is not certain.

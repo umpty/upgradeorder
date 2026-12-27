@@ -159,41 +159,54 @@ class Tree:
         self.findings.problems[Problem(fact, node.copy.why | why, node.source)] = None
 
     def fill(self, node: Node) -> None:
-        """Installs what a package needs, and puts each of those as high as possible."""
+        """Installs what a package needs, one by one: each goes up with its peers first."""
         own = Directory(f"{node.place[-1].path}/{node.name}/node_modules", node.release)
-        for need in node.release.requirements:
-            if need.kind == Kind.NEEDS:
-                self.join(node, own, need)
-        self.join_peers(node, own)
-        place = (*node.place, own)
-        for name in sorted(own.copies, key=in_order):
-            copy = own.copies[name]
-            release = self.universe.entries[name].releases.get(copy.version)
-            if release is None:
-                self.note(node, not_known(name), copy.why)
+        needs = [one for one in node.release.requirements if one.kind == Kind.NEEDS]
+        for need in sorted(needs, key=lambda one: in_order(one.name)):
+            before = dict(own.copies)
+            self.join(node, own, need)
+            if own.copies.get(need.name) is before.get(need.name):
                 continue
-            higher, why = self.highest(name, release, place)
-            lifted = Copy(copy.version, copy.why | why | node.copy.why, copy.users)
-            if len(higher) == 1:
-                lifted.why |= {Test(name, f"{LIFTED}{copy.version}")}
-            present = higher[-1].copies.get(name)
-            if higher[-1] is not own:
-                del own.copies[name]
-                own.skipped[name] = lifted.why
-            if present and present.version == copy.version and higher[-1] is not own:
+            seen_by = [
+                other
+                for other, copy in own.copies.items()
+                if any(one.name == need.name for one in self.peers(other, copy.version))
+            ]
+            self.join_peers(node, own, [*seen_by, need.name])
+            fresh = [name for name, copy in own.copies.items() if before.get(name) is not copy]
+            for name in sorted(fresh, key=in_order):
+                self.lift(node, own, name)
+
+    def lift(self, node: Node, own: Directory, name: str) -> None:
+        """Puts a package as high as possible, where another copy of it can be already."""
+        copy = own.copies[name]
+        release = self.universe.entries[name].releases.get(copy.version)
+        if release is None:
+            self.note(node, not_known(name), copy.why)
+            return
+        higher, why = self.highest(name, release, (*node.place, own))
+        lifted = Copy(copy.version, copy.why | why | node.copy.why, copy.users)
+        if len(higher) == 1:
+            lifted.why |= {Test(name, f"{LIFTED}{copy.version}")}
+        present = higher[-1].copies.get(name)
+        if higher[-1] is not own:
+            del own.copies[name]
+            own.skipped[name] = lifted.why
+            if present and present.version == copy.version:
                 present.users += copy.users
-                continue
-            lifted.users += present.users if present and present is not copy else []
-            higher[-1].copies[name] = lifted
-            self.add(Node(name, release, higher, lifted, node.source))
+                return
+            lifted.users += present.users if present else []
+        higher[-1].copies[name] = lifted
+        self.add(Node(name, release, higher, lifted, node.source))
 
     def join(self, node: Node, own: Directory, need: Requirement) -> None:
         """What fits and can be seen from here is not installed once more."""
         why = NO_REASON
         if not need.condition and self.universe.rules.is_constraint(need.constraint):
-            present, why = self.look(need.name, node.place, need.constraint)
+            present, why = self.look(need.name, (*node.place, own), need.constraint)
             if present and self.fits(need, present.version):
-                own.skipped[need.name] = why
+                if need.name not in own.copies:
+                    own.skipped[need.name] = why
                 present.users.append(need)
                 return
         self.take(node, own, (node.name, node.release.version), need, why)
@@ -304,9 +317,8 @@ class Tree:
         peers = PeerSet(node.name, node.release, releases, take, self.fits, is_in_the_way)
         return peers.conflict(need)
 
-    def join_peers(self, node: Node, own: Directory) -> None:
+    def join_peers(self, node: Node, own: Directory, waiting: list[str]) -> None:
         """Everything in one directory has to agree about the peers."""
-        waiting = list(own.copies)
         while waiting:
             asker = waiting.pop()
             copy = own.copies[asker]
@@ -339,7 +351,9 @@ class Tree:
         ]
         shared = any(one.kind == Kind.PEER for one in direct) and self.is_above(name, node.place)
         everyone = [*direct, *(one for _, one in beside)]
-        if not shared and name not in own.replaced and self.agree(everyone, taken):
+        choices = [taken, *(pick(self.universe, one, self.released) for one in direct)]
+        taken = next((one for one in choices if self.agree(everyone, one)), None)
+        if not shared and name not in own.replaced and taken:
             if present:
                 own.replaced.add(name)
             before = present.why if present else NO_REASON
