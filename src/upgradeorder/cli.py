@@ -145,10 +145,15 @@ def read(options: argparse.Namespace) -> Scan:
 
 
 def run_fetch(options: argparse.Namespace) -> int:
+    with Web() as web:
+        return fetch(options, web)
+
+
+def fetch(options: argparse.Namespace, web: Web) -> int:
     file = options.data or default_file(os.environ)
     found = read(options)
     registries = [
-        registry(Web(), given(options, ecosystem))
+        registry(web, given(options, ecosystem))
         for ecosystem, registry in REGISTRIES.items()
         if any(one.manifest.ecosystem == ecosystem for one in found.repositories)
     ]

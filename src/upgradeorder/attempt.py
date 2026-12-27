@@ -68,7 +68,7 @@ class Subject:
         return Question(
             name=self.name,
             requirements=requirements,
-            released=released,
+            released=released - {self.name} if self.universe.rules.nested else released,
             targets=self.goal.targets,
             lowest_stability=self.lowest_stability,
             stabilities=stabilities,

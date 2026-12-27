@@ -1,51 +1,100 @@
-"""What npm installs below a package.
+"""What npm installs below the packages of one repository.
 
 Every package gets its own copy of what it depends on when that is needed, so its dependencies
 cannot be in the way of others. A peer is shared with the one that installs the package. npm does
 not search: it takes the newest version that fits, and stops when the peers of that do not fit.
+It walks through the tree by depth and then by name, and puts a package as close to the top as it
+can. So what comes first decides where the rest can go.
 """
 
-from dataclasses import dataclass, field
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
+from heapq import heappop, heappush
 
 from upgradeorder.model import Kind, Release, Requirement
 from upgradeorder.solver import ABSENT, Fact, Relation, Rule
 from upgradeorder.universe import UNKNOWN, Universe
 
+EXACTLY = "exactly "
+SAME = "same needs as "
+LIFTED = "lifted "
+MOST_COPIES = 20_000
+MOST_RULES = 12
+SIGNS = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$"
+LAST = 1 << 20
+
 
 @dataclass(frozen=True)
 class Test:
-    """A question about a package at the top on which an answer depends."""
+    """A question about a package at the top, with its answer. Without a constraint it is absent."""
 
     name: str
-    constraint: str
-    fits: bool
+    constraint: str | None = None
+    fits: bool = False
+
+
+type Why = frozenset[Test]
+NO_REASON: Why = frozenset()
+
+
+@dataclass(frozen=True)
+class Problem:
+    """Something that is wrong as long as the answers to these questions stay the same."""
+
+    fact: Fact
+    why: Why
+    source: str
+
+    @property
+    def certain(self) -> bool:
+        return self.fact.relation != Relation.NOT_KNOWN
+
+
+@dataclass
+class Copy:
+    """One version in one directory, why it is there and who uses it."""
+
+    version: str
+    why: Why
+    users: list[Requirement] = field(default_factory=list)
+
+
+@dataclass(eq=False)
+class Directory:
+    """The packages next to each other below one package, and why some were not needed there."""
+
+    path: str
+    owner: Release
+    copies: dict[str, Copy] = field(default_factory=dict)
+    skipped: dict[str, Why] = field(default_factory=dict)
+    replaced: set[str] = field(default_factory=set)
+
+    def reason(self, name: str) -> Why:
+        copy = self.copies.get(name)
+        return copy.why if copy else self.skipped.get(name, NO_REASON)
+
+
+type Place = tuple[Directory, ...]
+
+
+@dataclass(frozen=True)
+class Node:
+    """A package in its place, and the package at the top that brought it."""
+
+    name: str
+    release: Release
+    place: Place
+    copy: Copy
+    source: str
 
 
 @dataclass
 class Findings:
-    """What is wrong below one package. Without problems it can be installed."""
+    """What is wrong in the tree, and every version in it."""
 
-    impossible: list[Fact] = field(default_factory=list)
-    doubtful: list[str] = field(default_factory=list)
-    unknown: set[str] = field(default_factory=set)
-    tests: set[Test] = field(default_factory=set)
-    absent: set[str] = field(default_factory=set)
+    problems: dict[Problem, None] = field(default_factory=dict)
     versions: set[tuple[str, str]] = field(default_factory=set)
-
-    def add(self, other: Findings) -> None:
-        self.impossible += other.impossible
-        self.doubtful += other.doubtful
-        self.unknown |= other.unknown
-        self.tests |= other.tests
-        self.absent |= other.absent
-        self.versions |= other.versions
-
-
-type Directory = dict[str, str]
-type Place = tuple[Directory, ...]
-
-
-EXACTLY = "exactly "
 
 
 def pick(universe: Universe, need: Requirement, released: frozenset[str]) -> str | None:
@@ -62,188 +111,301 @@ def pick(universe: Universe, need: Requirement, released: frozenset[str]) -> str
     return entry.versions[(good or allowed).bit_length() - 2]
 
 
-class Inspector:
-    """Looks below the packages of one repository, with the releases that exist by then.
+def in_order(path: str) -> list[int]:
+    """Sorts as npm does: signs, then digits, then letters without looking at their case."""
+    return [SIGNS.index(sign) if sign in SIGNS else LAST + ord(sign.lower()) for sign in path]
 
-    A place is a row of directories, from the top down to the one that a package is in. npm puts a
-    package as close to the top as its name and its direct peers allow, and then looks there for
-    the peers of what is below it.
-    """
 
-    def __init__(self, universe: Universe, released: frozenset[str], top: Directory) -> None:
+class Tree:
+    """Everything that npm puts below the versions at the top, with the releases by then."""
+
+    def __init__(
+        self, universe: Universe, released: frozenset[str], chosen: dict[str, str]
+    ) -> None:
         self.universe = universe
         self.released = released
-        self.top = top
-        self.seen: dict[tuple[str, str, tuple[frozenset[tuple[str, str]], ...]], Findings] = {}
+        self.chosen = chosen
+        self.top = Directory("node_modules", Release(""))
+        self.top.copies = {name: Copy(one, NO_REASON) for name, one in chosen.items()}
+        self.findings = Findings()
+        self.waiting: list[tuple[int, list[int], int, Node]] = []
+        self.count = 0
 
-    def inspect(self, name: str, version: str, place: Place) -> Findings:
-        """What is wrong below a package when it is installed in the last directory of a place."""
-        release = self.universe.entries[name].releases.get(version)
-        if release is None:
-            return Findings(unknown={name})
-        key = (name, version, tuple(frozenset(one.items()) for one in place[1:]))
-        if key in self.seen:
-            return self.seen[key]
-        findings = self.seen[key] = Findings(versions={(name, version)})
-        own: Directory = {}
-        for need in release.requirements:
-            if need.kind == Kind.NEEDS and not self.is_there(need, place, findings):
-                self.take(name, version, need, own, findings)
-        self.join_peers(name, release, own, place, findings)
-        for other, taken in tuple(own.items()):
-            higher = self.highest(other, taken, (*place, own), findings)
-            below = self.inspect(other, taken, higher)
-            findings.add(below)
-        return findings
+    def build(self, names: Iterable[str]) -> Findings:
+        for name in names:
+            release = self.universe.entries[name].releases.get(self.chosen[name])
+            if release:
+                same = Test(name, f"{SAME}{release.version}", fits=True)
+                copy = Copy(release.version, frozenset({same}))
+                self.add(Node(name, release, (self.top,), copy, name))
+        while self.waiting:
+            node = heappop(self.waiting)[-1]
+            if self.count > MOST_COPIES:
+                self.note(node, not_known(text="npm would install too many copies to look at"))
+                break
+            here = node.place[-1].copies[node.name]
+            if here.version == node.release.version:
+                self.fill(node)
+        return self.findings
 
-    def is_there(self, need: Requirement, place: Place, findings: Findings) -> bool:
+    def add(self, node: Node) -> None:
+        self.count += 1
+        self.findings.versions.add((node.name, node.release.version))
+        path = f"{node.place[-1].path}/{node.name}"
+        heappush(self.waiting, (len(node.place), in_order(path), self.count, node))
+
+    def note(self, node: Node, fact: Fact, why: Why = NO_REASON) -> None:
+        self.findings.problems[Problem(fact, node.copy.why | why, node.source)] = None
+
+    def fill(self, node: Node) -> None:
+        """Installs what a package needs, and puts each of those as high as possible."""
+        own = Directory(f"{node.place[-1].path}/{node.name}/node_modules", node.release)
+        for need in node.release.requirements:
+            if need.kind == Kind.NEEDS:
+                self.join(node, own, need)
+        self.join_peers(node, own)
+        place = (*node.place, own)
+        for name in sorted(own.copies, key=in_order):
+            copy = own.copies[name]
+            release = self.universe.entries[name].releases.get(copy.version)
+            if release is None:
+                self.note(node, not_known(name), copy.why)
+                continue
+            higher, why = self.highest(name, release, place)
+            lifted = Copy(copy.version, copy.why | why | node.copy.why, copy.users)
+            if len(higher) == 1:
+                lifted.why |= {Test(name, f"{LIFTED}{copy.version}")}
+            present = higher[-1].copies.get(name)
+            if higher[-1] is not own:
+                del own.copies[name]
+                own.skipped[name] = lifted.why
+            if present and present.version == copy.version and higher[-1] is not own:
+                present.users += copy.users
+                continue
+            lifted.users += present.users if present and present is not copy else []
+            higher[-1].copies[name] = lifted
+            self.add(Node(name, release, higher, lifted, node.source))
+
+    def join(self, node: Node, own: Directory, need: Requirement) -> None:
         """What fits and can be seen from here is not installed once more."""
-        if need.condition or not self.universe.rules.is_constraint(need.constraint):
-            return False
-        present = self.look(need.name, place, need.constraint, findings)
-        return present is not None and self.fits(need, present)
+        why = NO_REASON
+        if not need.condition and self.universe.rules.is_constraint(need.constraint):
+            present, why = self.look(need.name, node.place, need.constraint)
+            if present and self.fits(need, present.version):
+                own.skipped[need.name] = why
+                present.users.append(need)
+                return
+        self.take(node, own, (node.name, node.release.version), need, why)
 
-    def highest(self, name: str, version: str, place: Place, findings: Findings) -> Place:
+    def highest(self, name: str, release: Release, place: Place) -> tuple[Place, Why]:
         """The place where npm puts a package, going up until something is in the way."""
-        release = self.universe.entries[name].releases.get(version)
-        peers = [one for one in release.requirements if one.kind == Kind.PEER] if release else []
-        found = place
+        found, reasons = place, NO_REASON
         for length in range(len(place) - 1, 0, -1):
-            higher = place[:length]
-            taken = self.look(name, higher[-1:], f"{EXACTLY}{version}", findings)
-            if taken not in {None, version}:
-                break
-            if not all(
-                self.fits(peer, self.look(peer.name, higher, peer.constraint, findings))
-                for peer in peers
-            ):
-                break
-            found = higher
-        return found
+            fits, why = self.can_be_in(name, release, place, length, frozenset())
+            if not fits:
+                return found, reasons | why
+            found, reasons = place[:length], reasons | why
+        return found, reasons
 
-    def look(self, name: str, place: Place, constraint: str, findings: Findings) -> str | None:
-        """The version that a package sees, and a note when that was one at the top."""
+    def can_be_in(
+        self, name: str, release: Release, place: Place, length: int, along: frozenset[str]
+    ) -> tuple[bool, Why]:
+        """Whether a package can go to a place, together with the peers that are next to it."""
+        higher = place[:length]
+        fits, why = self.is_free(name, release.version, higher)
+        if not fits:
+            return False, why
+        for peer in release.requirements:
+            if peer.kind != Kind.PEER or peer.name in along:
+                continue
+            present, seen = self.look(peer.name, higher, peer.constraint)
+            if present:
+                if not self.fits(peer, present.version):
+                    return False, seen
+                why |= seen
+                continue
+            beside = place[-1].copies.get(peer.name)
+            other = self.universe.entries[peer.name].releases.get(beside.version if beside else "")
+            if other:
+                fits, more = self.can_be_in(peer.name, other, place, length, along | {name})
+                if not fits:
+                    return False, seen | more
+                why |= more
+            why |= seen
+        return True, why
+
+    def is_free(self, name: str, version: str, higher: Place) -> tuple[bool, Why]:
+        """Whether the last directory has room for this version."""
+        directory = higher[-1]
+        present, why = self.look(name, higher[-1:], f"{EXACTLY}{version}")
+        if present:
+            return present.version == version or self.gives_way(name, present, version), why
+        for need in directory.owner.requirements:
+            if need.name == name and (need.kind == Kind.PEER or not self.fits(need, version)):
+                return False, why
+        return True, why
+
+    def gives_way(self, name: str, present: Copy, version: str) -> bool:
+        """An older copy that npm chose itself is replaced when everyone who uses it agrees."""
+        entry = self.universe.entries[name]
+        return (self.top.copies.get(name) is not present or name not in self.chosen) and (
+            present.version in entry.versions
+            and entry.bit(version) > entry.bit(present.version)
+            and all(self.fits(need, version) for need in present.users)
+        )
+
+    def look(self, name: str, place: Place, constraint: str) -> tuple[Copy | None, Why]:
+        """The copy that a package sees, and on what that depends."""
+        why = NO_REASON
         for directory in reversed(place):
-            if name in directory:
-                version = directory[name]
-                if directory is self.top:
-                    fits = (
-                        version == constraint.removeprefix(EXACTLY)
-                        if constraint.startswith(EXACTLY)
-                        else self.allowed(name, constraint, version)
-                    )
-                    findings.tests.add(Test(name, constraint, fits))
-                return version
-        if self.top in place:
-            findings.absent.add(name)
-        return None
+            copy = directory.copies.get(name)
+            if directory is not self.top or (copy and name not in self.chosen):
+                why |= directory.reason(name)
+            elif copy is None:
+                why |= {Test(name)}
+            else:
+                exact = copy.version == constraint.removeprefix(EXACTLY)
+                fits = exact if EXACTLY in constraint else self.allowed(name, constraint, copy)
+                why |= {Test(name, constraint, fits)}
+            if copy:
+                return copy, why
+        return None, why
 
     def take(
-        self, name: str, version: str, need: Requirement, own: Directory, findings: Findings
+        self, node: Node, own: Directory, asker: tuple[str, str], need: Requirement, why: Why
     ) -> None:
         if not self.universe.rules.is_constraint(need.constraint):
-            findings.doubtful.append(f"{name} {version} takes {need.name} from {need.constraint}")
+            text = f"{' '.join(asker)} takes {need.name} from {need.constraint}"
+            self.note(node, not_known(text=text), why)
             return
         taken = pick(self.universe, need, self.released)
         if taken is None:
-            findings.impossible.append(Fact(name, version, need.name, need.constraint))
+            self.note(node, Fact(*asker, need.name, need.constraint), why)
         elif taken == UNKNOWN:
-            findings.unknown.add(need.name)
+            self.note(node, not_known(need.name), why)
         elif not need.condition:
-            own[need.name] = taken
+            own.copies[need.name] = Copy(taken, why, [need])
 
-    def join_peers(
-        self, name: str, release: Release, own: Directory, place: Place, findings: Findings
-    ) -> None:
+    def join_peers(self, node: Node, own: Directory) -> None:
         """Everything in one directory has to agree about the peers."""
-        waiting = list(own)
+        waiting = list(own.copies)
         while waiting:
             asker = waiting.pop()
-            version = own[asker]
-            asked = self.universe.entries[asker].releases.get(version)
-            if asked is None:
-                findings.unknown.add(asker)
-                continue
-            for peer in asked.requirements:
-                if peer.kind != Kind.PEER:
-                    continue
-                present = own.get(peer.name) or self.look(
-                    peer.name, place, peer.constraint, findings
-                )
-                if present is not None and self.fits(peer, present):
-                    continue
-                if present is None or not self.is_bound(peer.name, own, release):
-                    if not peer.optional:
-                        self.take(asker, version, peer, own, findings)
-                        waiting += [peer.name] if peer.name in own else []
-                    continue
-                parent = Fact(name, release.version, asker, version)
-                self.disagree(parent, release, peer, own, findings)
+            copy = own.copies[asker]
+            for peer in self.peers(asker, copy.version):
+                present, why = self.look(peer.name, (*node.place, own), peer.constraint)
+                why |= copy.why
+                if present and self.fits(peer, present.version):
+                    present.users.append(peer)
+                elif present or not peer.optional:
+                    waiting += self.settle(node, own, asker, peer, why)
 
-    def is_bound(self, name: str, own: Directory, release: Release) -> bool:
-        """Another copy can be put beside it, unless this package shares it with its parent."""
-        return name in own or any(
-            one.name == name and one.kind == Kind.PEER for one in release.requirements
-        )
+    def settle(
+        self, node: Node, own: Directory, asker: str, peer: Requirement, why: Why
+    ) -> list[str]:
+        """Puts a copy of a peer beside the one that asks for it, when all others there agree.
 
-    def disagree(
-        self, parent: Fact, release: Release, peer: Requirement, own: Directory, findings: Findings
-    ) -> None:
-        name, asker = parent.package, parent.needs
-        fact = Fact(asker, own[asker], peer.name, peer.constraint, through=name)
-        allowed = self.universe.mask(peer.name, peer.constraint)
-        for need in release.requirements:
-            if need.name == peer.name:
-                allowed &= self.universe.mask(need.name, need.constraint)
-        if not allowed or peer.name not in own:
-            findings.impossible.append(fact)
-            return
-        findings.doubtful.append(
-            f"{name} {release.version} brings {asker} {own[asker]}, which asks for "
-            f"{peer.name} {peer.constraint} and gets {own[peer.name]}"
-        )
+        The answer is what has to be looked at again because it sees another version now.
+        """
+        name, present = peer.name, own.copies.get(peer.name)
+        taken = pick(self.universe, peer, self.released)
+        if taken in {None, UNKNOWN} or not self.universe.rules.is_constraint(peer.constraint):
+            self.take(node, own, (asker, own.copies[asker].version), peer, why)
+            return []
+        direct = [one for one in node.release.requirements if one.name == name]
+        beside = [
+            (other, one)
+            for other, copy in own.copies.items()
+            for one in self.peers(other, copy.version)
+            if one.name == name
+        ]
+        shared = any(one.kind == Kind.PEER for one in direct) and self.is_above(name, node.place)
+        everyone = [*direct, *(one for _, one in beside)]
+        if not shared and name not in own.replaced and self.agree(everyone, taken):
+            if present:
+                own.replaced.add(name)
+            before = present.why if present else NO_REASON
+            own.copies[name] = Copy(taken, why | before, everyone)
+            return [name, *(other for other, _ in beside if other != asker)]
+        for other, _ in beside:
+            why |= own.reason(other)
+        together = self.universe.mask(name, peer.constraint)
+        for one in everyone:
+            together &= self.universe.mask(name, one.constraint)
+        version = own.copies[asker].version
+        if shared or not together:
+            fact = Fact(asker, version, name, peer.constraint, through=node.name)
+        else:
+            fact = not_known(
+                text=f"{node.name} {node.release.version} brings {asker} {version}, which asks "
+                f"for {name} {peer.constraint} next to others that take another version"
+            )
+        self.note(node, fact, why)
+        return []
+
+    def agree(self, everyone: Iterable[Requirement], version: str | None) -> bool:
+        return all(self.fits(one, version) for one in everyone)
+
+    def is_above(self, name: str, place: Place) -> bool:
+        return any(name in directory.copies for directory in place)
+
+    def peers(self, name: str, version: str) -> list[Requirement]:
+        release = self.universe.entries[name].releases.get(version)
+        return [one for one in release.requirements if one.kind == Kind.PEER] if release else []
 
     def fits(self, need: Requirement, version: str | None) -> bool:
-        return version is None or self.allowed(need.name, need.constraint, version)
+        entry = self.universe.entries[need.name]
+        allowed = self.universe.mask(need.name, need.constraint)
+        return version is not None and bool(allowed & entry.bit(version))
 
-    def allowed(self, name: str, constraint: str, version: str) -> bool:
-        entry = self.universe.entries[name]
-        return bool(self.universe.mask(name, constraint) & entry.bit(version))
-
-
-def refusals(inspector: Inspector, names: set[str], *, guess: bool) -> list[Rule]:
-    """The combinations of versions that npm cannot install below one of them."""
-    top, entries = inspector.top, inspector.universe.entries
-    rules = []
-    for name in sorted(names & top.keys()):
-        if top[name] not in entries[name].releases:
-            continue
-        findings = inspector.inspect(name, top[name], (top,))
-        if findings.impossible:
-            fact = findings.impossible[0]
-        elif not guess and findings.unknown:
-            fact = Fact(name, top[name], min(findings.unknown), "", Relation.NOT_KNOWN)
-        elif not guess and findings.doubtful:
-            fact = Fact(name, top[name], "", findings.doubtful[0], Relation.NOT_KNOWN)
-        else:
-            continue
-        rules.append(refusal(inspector, name, findings, fact))
-    return rules
+    def allowed(self, name: str, constraint: str, copy: Copy) -> bool:
+        return self.fits(Requirement(name, constraint), copy.version)
 
 
-def refusal(inspector: Inspector, name: str, findings: Findings, fact: Fact) -> Rule:
-    """The rule against every combination for which the same questions have the same answers."""
-    universe, top = inspector.universe, inspector.top
-    terms = {universe.entries[name].index: universe.same_needs(name, top[name])}
-    for test in findings.tests:
+def not_known(name: str = "", text: str = "") -> Fact:
+    return Fact("", "", name, text, Relation.NOT_KNOWN)
+
+
+def refusals(tree: Tree, *, guess: bool) -> list[Rule]:
+    """The combinations of versions at the top that npm cannot install."""
+    problems = list(tree.findings.problems)
+    serious = [one for one in problems if one.certain] or ([] if guess else problems)
+    several: dict[str, int] = defaultdict(int)
+    for name, _ in tree.findings.versions:
+        several[name] += 1
+    shortest = sorted(serious, key=lambda one: len(one.why))[:MOST_RULES]
+    return [refusal(tree, one, several) for one in shortest]
+
+
+def refusal(tree: Tree, problem: Problem, several: dict[str, int]) -> Rule:
+    """The rule against every combination for which the same questions have the same answers.
+
+    Where npm lifted something of which there is another version, the order decided as well.
+    """
+    universe = tree.universe
+    terms: dict[int, int] = {}
+    by_order = False
+    for test in problem.why:
         entry = universe.entries[test.name]
-        if test.constraint.startswith(EXACTLY):
-            version = test.constraint.removeprefix(EXACTLY)
-            fitting = entry.bit(version) if version in entry.versions else 0
+        if test.constraint is None:
+            alike = ABSENT
+        elif test.constraint.startswith(LIFTED):
+            by_order = by_order or several[test.name] > 1
+            continue
+        elif test.constraint.startswith(SAME):
+            alike = universe.same_needs(test.name, test.constraint.removeprefix(SAME))
         else:
-            fitting = universe.mask(test.name, test.constraint)
-        alike = fitting if test.fits else entry.present & ~fitting
+            fitting = matching(universe, test.name, test.constraint)
+            alike = fitting if test.fits else entry.present & ~fitting
         terms[entry.index] = terms.get(entry.index, -1) & alike
-    for one in findings.absent - top.keys():
-        terms[universe.entries[one].index] = ABSENT
-    return Rule(tuple(sorted(terms.items())), fact)
+    fact = problem.fact
+    if not problem.certain:
+        fact = replace(fact, package=problem.source, versions=tree.chosen[problem.source])
+    return Rule(tuple(sorted(terms.items())), replace(fact, by_order=by_order))
+
+
+def matching(universe: Universe, name: str, constraint: str) -> int:
+    if not constraint.startswith(EXACTLY):
+        return universe.mask(name, constraint)
+    entry, only = universe.entries[name], constraint.removeprefix(EXACTLY)
+    return entry.bit(only) if only in entry.versions else 0

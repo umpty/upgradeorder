@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from upgradeorder.model import Package
+from upgradeorder.model import Package, Release
 from upgradeorder.read.npm import release
 from upgradeorder.read.values import ReadError, table, texts
 from upgradeorder.registry.choice import choose
@@ -26,18 +26,15 @@ class NpmRegistry:
     def is_askable(self, name: str) -> bool:
         return NAME.fullmatch(name) is not None and name != "node"
 
-    def complete(self, package: Package, versions: list[str]) -> list[str]:
-        """Reads what these versions need. With many of them only the ones that matter most."""
-        chosen = choose(versions, RULES.stability)
-        for version in chosen:
-            values = package.raw.get(version)
-            if version not in package.releases and isinstance(values, dict):
-                try:
-                    package.releases[version] = release(values, version)
-                except ReadError:
-                    continue
-        package.unread = [one for one in package.unread if one not in package.releases]
-        return [version for version in chosen if version in package.releases]
+    def choose(self, versions: list[str]) -> list[str]:
+        return choose(versions, RULES.stability)
+
+    def needs(self, package: Package, version: str) -> Release | None:
+        values = package.raw.get(version)
+        try:
+            return release(values, version) if isinstance(values, dict) else None
+        except ReadError:
+            return None
 
     def fetch(self, name: str) -> Package | None:
         answer = self.web.get(f"{self.address}/{quote(name, safe='@')}", SHORT)

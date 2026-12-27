@@ -55,6 +55,7 @@ class Blocked:
     facts: tuple[Fact, ...]
     development_only: bool
     broken_today: bool
+    broken_later: bool
     telling: tuple[Fact, ...]
     newest: dict[str, str]
 
@@ -232,8 +233,28 @@ class Planner:
                 break
             self.accept(alone, groups, waiting)
         self.explain(list(waiting))
+        if self.rules.nested:
+            self.look_back()
         self.plan.left_alone = tuple(name for name in self.plan.left_alone if name in self.used())
         return self.plan
+
+    def look_back(self) -> None:
+        """npm does not search, so a release of our own can get in the way of a repository that
+        nothing else changes for."""
+        for repository in tuple(self.plan.unaffected):
+            name = self.key(repository)
+            subject = self.subject(name, Goal())
+            after = resolve(
+                self.universe, subject.question(subject.requirements, self.released, guess=False)
+            )
+            if isinstance(after, Installed) or not isinstance(self.today(name), Installed):
+                continue
+            self.plan.unaffected.remove(repository)
+            answer = Impossible(after.facts, after.too_hard)
+            if doubt := self.doubt(name, answer):
+                self.plan.unsure.append(self.not_known(name, doubt))
+            else:
+                self.plan.blocked.append(self.blocked(name, (), after.facts, broken_later=True))
 
     def used(self) -> set[str]:
         """The packages that matter for the answer, and not all that could have."""
@@ -291,7 +312,8 @@ class Planner:
         """Tries the repositories for which something changed since the last time."""
         found = {}
         for name, needed in waiting.items():
-            if name not in certain or (needed is not None and not needed & self.released):
+            nothing_new = needed is not None and not needed & self.released
+            if name not in certain or (nothing_new and not self.rules.nested):
                 continue
             result = self.try_one(name, self.released)
             if isinstance(result, Possible):
@@ -373,7 +395,9 @@ class Planner:
         return [[name for name in group if name in part] for part in parts]
 
     def uses_planned(self, installed: Installed, name: str) -> bool:
-        return installed.versions.get(name) == self.numbers[name]
+        """Tells whether the planned release of a repository is in it, at the top or below."""
+        number = self.numbers[name]
+        return installed.versions.get(name) == number or (name, number) in installed.below
 
     def accept(
         self,
@@ -533,21 +557,30 @@ class Planner:
                 continue
             else:
                 facts = answer.facts
-            self.plan.blocked.append(
-                Blocked(
-                    self.repositories[name],
-                    waits_for,
-                    facts,
-                    development_only=self.works_without_tools(name),
-                    broken_today=not isinstance(self.today(name), Installed),
-                    telling=self.telling(facts),
-                    newest={
-                        fact.package: newest
-                        for fact in facts
-                        if (newest := self.universe.newest(fact.package))
-                    },
-                )
-            )
+            self.plan.blocked.append(self.blocked(name, waits_for, facts))
+
+    def blocked(
+        self,
+        name: str,
+        waits_for: tuple[str, ...],
+        facts: tuple[Fact, ...],
+        *,
+        broken_later: bool = False,
+    ) -> Blocked:
+        return Blocked(
+            self.repositories[name],
+            waits_for,
+            facts,
+            development_only=not broken_later and self.works_without_tools(name),
+            broken_today=not broken_later and not isinstance(self.today(name), Installed),
+            broken_later=broken_later,
+            telling=self.telling(facts),
+            newest={
+                fact.package: newest
+                for fact in facts
+                if (newest := self.universe.newest(fact.package))
+            },
+        )
 
     def really_needed(self, name: str, held: list[str], installed: Installed) -> tuple[str, ...]:
         """The repositories without whose release it stays impossible, whatever they need."""
@@ -608,6 +641,8 @@ class Planner:
         unasked = [fact.needs for fact in result.facts if fact.relation == Relation.NOT_ASKED]
         if unasked:
             return f"{unasked[0]} would fit in place of another package, and nothing asks for it"
+        if any(fact.by_order for fact in result.facts):
+            return "whether npm can install it depends on the order in which it puts packages"
         accepts_all = self.repositories[name].manifest.lowest_stability == 0
         if accepts_all and self.rules.ecosystem == "composer":
             return "it accepts branches (minimum-stability dev), and only releases are looked at"

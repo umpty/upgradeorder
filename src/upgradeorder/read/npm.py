@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 
 from upgradeorder.model import BESIDE, Kind, Manifest, Release, Requirement
 from upgradeorder.read.values import ReadError, items, parse_json, table, text, texts
@@ -26,8 +27,13 @@ def needs(values: Mapping[str, object], part: str) -> dict[str, str]:
 
 
 def requirements(values: Mapping[str, object]) -> list[Requirement]:
-    """What a published version asks of the ones who install it."""
-    found = [Requirement(name, one) for name, one in needs(values, "dependencies").items()]
+    """What a published version asks of the ones who install it. What it carries along is there."""
+    carried = values.get("bundleDependencies", values.get("bundledDependencies"))
+    found = [
+        Requirement(name, one)
+        for name, one in needs(values, "dependencies").items()
+        if carried is not True and not (isinstance(carried, list) and name in carried)
+    ]
     optional = {
         name
         for name, meta in table(values, "peerDependenciesMeta").items()
@@ -53,10 +59,15 @@ def real_name(one: Requirement) -> Requirement:
 
 
 def release(values: Mapping[str, object], version: str) -> Release:
-    asked = tuple(
-        one for one in requirements(values) if one.kind != Kind.ENGINE or is_range(one.constraint)
-    )
-    return Release(version, asked, deprecated=bool(values.get("deprecated")))
+    asked = []
+    for one in requirements(values):
+        if one.kind == Kind.PEER and one.condition:
+            # Under another name it is not in the way of the package itself.
+            if not one.optional:
+                asked.append(replace(one, kind=Kind.NEEDS))
+        elif one.kind != Kind.ENGINE or is_range(one.constraint):
+            asked.append(one)
+    return Release(version, tuple(asked), deprecated=bool(values.get("deprecated")))
 
 
 def parse(content: bytes) -> Manifest:

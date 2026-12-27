@@ -114,6 +114,8 @@ def blocked_lines(blocked: Blocked, plan: Plan) -> Iterator[str]:
         yield "    no combination of versions works"
     if blocked.development_only:
         yield "    only for development, with --no-dev it can go"
+    if blocked.broken_later:
+        yield "    can be installed today, and not after the releases above"
     if blocked.broken_today:
         yield f"    cannot be installed today either, without {clean(str(plan.wish))}"
 

@@ -5,14 +5,15 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+from functools import partial
 from typing import Protocol
 
-from upgradeorder.model import Kind, Package, Repository, Requirement, newest
+from upgradeorder.model import Kind, Package, Release, Repository, Requirement, newest
 from upgradeorder.registry.web import WebError
 from upgradeorder.rules.base import RuleError, Rules
 from upgradeorder.universe import without_extra
 
-AT_ONCE = 16
+AT_ONCE = 32
 MOST_PACKAGES = 20_000
 NOT_THERE = "not there"
 NO_RELEASES = "without releases"
@@ -31,8 +32,11 @@ class Registry(Protocol):
     def fetch(self, name: str) -> Package | None:
         """All versions of a package, or nothing when the registry does not have it."""
 
-    def complete(self, package: Package, versions: list[str]) -> list[str]:
-        """Finds out what these versions need, and returns the ones for which that is known."""
+    def choose(self, versions: list[str]) -> list[str]:
+        """The versions to look at, when there are more than can be looked at."""
+
+    def needs(self, package: Package, version: str) -> Release | None:
+        """What a version needs, when that can be found out."""
 
 
 @dataclass
@@ -94,24 +98,20 @@ class Collector:
     order: dict[str, list[str]] = field(default_factory=dict)
     lowest: dict[str, int] = field(default_factory=dict)
     taken: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    early: dict[str, set[Question]] = field(default_factory=lambda: defaultdict(set))
     seen: set[Question] = field(default_factory=set)
+    read: dict[tuple[str, str], bool] = field(default_factory=dict)
+    extras: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
 
     def collect(self, needs: Iterable[Requirement]) -> None:
-        waiting = self.follow(Question(need, all_versions=True) for need in needs)
+        """In rounds: first the names that are new, then what the versions of all of them need."""
+        questions = {Question(need, all_versions=True) for need in needs}
         with ThreadPoolExecutor(AT_ONCE) as pool:
-            while waiting:
-                batch = sorted(waiting)
-                if len(self.packages) + len(batch) > MOST_PACKAGES:
-                    raise WebError(f"this needs more than {MOST_PACKAGES} packages")
-                further: list[Question] = []
-                answers = pool.map(self.ask, batch)
-                for done, (name, answer) in enumerate(zip(batch, answers, strict=True), 1):
-                    self.tell(len(self.packages) + len(self.missing), len(batch) - done)
-                    if self.take_in(name, answer):
-                        for question in self.early.pop(name, ()):
-                            further += self.further(question)
-                waiting = self.follow(further)
+            while questions:
+                self.seen |= questions
+                self.ask_names(pool, {without_extra(one.need.name) for one in questions})
+                further = self.further_extras(questions)
+                further |= self.read_needs(pool, self.wanted(questions))
+                questions = further - self.seen
         for name, package in self.packages.items():
             kept = {*self.order[name][self.lowest[name] :], *self.taken[name]}
             package.releases = {
@@ -122,8 +122,19 @@ class Collector:
             package.unread = [
                 version
                 for version in package.unread
-                if version in kept and version not in package.deprecated
+                if version in kept
+                and version not in package.releases
+                and version not in package.deprecated
             ]
+
+    def ask_names(self, pool: ThreadPoolExecutor, names: set[str]) -> None:
+        done = self.packages.keys() | self.missing.keys() | self.left_out
+        new = sorted(name for name in names - done if self.registry.is_askable(name))
+        if len(self.packages) + len(new) > MOST_PACKAGES:
+            raise WebError(f"this needs more than {MOST_PACKAGES} packages")
+        for number, (name, answer) in enumerate(zip(new, pool.map(self.ask, new), strict=True), 1):
+            self.take_in(name, answer)
+            self.tell(len(self.packages) + len(self.missing), len(new) - number)
 
     def ask(self, name: str) -> Package | str:
         try:
@@ -131,70 +142,89 @@ class Collector:
         except WebError as error:
             return str(error)
 
-    def take_in(self, name: str, answer: Package | str) -> bool:
+    def take_in(self, name: str, answer: Package | str) -> None:
         if isinstance(answer, str):
             self.missing[name] = answer
-            return False
+            return
         order = self.rules.ordered([*answer.releases, *answer.unread])
         if not order:
             self.missing[name] = NO_RELEASES
-            return False
+            return
         self.packages[name] = answer
         self.order[name] = order
         self.lowest[name] = len(order)
-        return True
 
-    def follow(self, questions: Iterable[Question]) -> set[str]:
-        """The names that have to be asked for these requirements."""
-        found = set()
-        waiting = list(questions)
-        while waiting:
-            question = waiting.pop()
-            name = without_extra(question.need.name)
-            if question in self.seen or name in self.left_out:
+    def wanted(self, questions: Iterable[Question]) -> dict[tuple[str, str], bool]:
+        """The versions of which the needs are new, and whether all versions for those matter."""
+        lowest: dict[str, int] = {}
+        found: dict[tuple[str, str], bool] = {}
+        for question in questions:
+            name, constraint = without_extra(question.need.name), question.need.constraint
+            if name not in self.packages:
                 continue
-            self.seen.add(question)
-            if name in self.packages:
-                waiting += self.further(question)
-            elif name not in self.missing and self.registry.is_askable(name):
-                self.early[name].add(question)
-                found.add(name)
+            if question.all_versions:
+                place = self.first(name, constraint)
+                lowest[name] = min(place, lowest.get(name, self.lowest[name]))
+            version = newest(
+                self.packages[name], self.order[name], partial(fits, self.rules, constraint)
+            )
+            if version is not None and not self.read.get((name, version), False):
+                self.taken[name].add(version)
+                found[name, version] = question.all_versions or found.get((name, version), False)
+        for name, place in lowest.items():
+            for version in self.registry.choose(self.order[name][place : self.lowest[name]]):
+                if not self.read.get((name, version), False):
+                    found[name, version] = True
+            self.lowest[name] = place
         return found
 
-    def further(self, question: Question) -> list[Question]:
-        name, constraint = without_extra(question.need.name), question.need.constraint
-        if question.all_versions:
-            return self.lower(name, constraint)
-        package = self.packages[name]
-        version = newest(
-            package, self.order[name], lambda version: fits(self.rules, constraint, version)
-        )
-        if version is None or version in self.taken[name]:
-            return []
-        self.taken[name].add(version)
-        if not self.registry.complete(package, [version]):
-            return []
-        needs = package.releases[version].requirements
-        return [Question(need, all_versions=False) for need in needs]
-
-    def lower(self, name: str, constraint: str) -> list[Question]:
-        """The requirements of versions that were too old to matter until now."""
-        order = self.order[name]
-        place = next(
-            (place for place, version in enumerate(order) if fits(self.rules, constraint, version)),
+    def first(self, name: str, constraint: str) -> int:
+        """The place of the oldest version that something asks for."""
+        return next(
+            (
+                place
+                for place, version in enumerate(self.order[name])
+                if fits(self.rules, constraint, version)
+            ),
             0,
         )
-        before = self.lowest[name]
-        if place >= before:
-            return []
-        self.lowest[name] = place
-        package = self.packages[name]
-        known = self.registry.complete(package, order[place:before])
-        return [
-            Question(need, all_versions=not self.rules.nested or need.kind == Kind.PEER)
-            for version in known
-            for need in package.releases[version].requirements
-        ]
+
+    def read_needs(
+        self, pool: ThreadPoolExecutor, wanted: dict[tuple[str, str], bool]
+    ) -> set[Question]:
+        found = set()
+        packages = [self.packages[name] for name, _ in wanted]
+        answers = pool.map(self.registry.needs, packages, [version for _, version in wanted])
+        for (name, version), release in zip(wanted, answers, strict=True):
+            self.read[name, version] = wanted[name, version]
+            if release is None:
+                continue
+            self.packages[name].releases[version] = release
+            found |= self.needs_of(name, version, {"", *self.extras[name]})
+        return found
+
+    def further_extras(self, questions: Iterable[Question]) -> set[Question]:
+        """What an extra adds to the versions that were read before anything asked for it."""
+        asked = {
+            one.need.name for one in questions if without_extra(one.need.name) != one.need.name
+        }
+        found = set()
+        for name in asked:
+            base, extra = without_extra(name), name[len(without_extra(name)) + 1 : -1]
+            if extra not in self.extras[base]:
+                self.extras[base].add(extra)
+                for other, version in tuple(self.read):
+                    if other == base and version in self.packages[base].releases:
+                        found |= self.needs_of(base, version, {extra})
+        return found
+
+    def needs_of(self, name: str, version: str, extras: set[str]) -> set[Question]:
+        follow_all = self.read[name, version]
+        return {
+            Question(need, follow_all and (not self.rules.nested or need.kind == Kind.PEER))
+            for need in self.packages[name].releases[version].requirements
+            if need.extra in extras
+        }
 
 
 def own_needs(repositories: list[Repository], rules: Rules) -> list[Requirement]:

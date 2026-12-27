@@ -2,7 +2,6 @@
 
 import re
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -16,7 +15,6 @@ from upgradeorder.rules.python import PythonRules
 ADDRESS = "https://pypi.org"
 SIMPLE = "application/vnd.pypi.simple.v1+json"
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-AT_ONCE = 16
 RULES = PythonRules()
 
 
@@ -39,28 +37,20 @@ class PyPI:
             raise WebError(f"the answer about {name} {error}") from error
         return Package(name, unread=RULES.ordered(versions))
 
-    def complete(self, package: Package, versions: list[str]) -> list[str]:
-        """Asks what these versions need, or the ones that matter most when there are many."""
-        chosen = [one for one in choose(versions, RULES.stability) if one not in package.releases]
-        with ThreadPoolExecutor(AT_ONCE) as pool:
-            found = list(pool.map(lambda version: self.needs(package.name, version), chosen))
-        for version, one in zip(chosen, found, strict=True):
-            if one:
-                package.releases[version] = one
-        package.unread = [one for one in package.unread if one not in package.releases]
-        return [version for version in chosen if version in package.releases]
+    def choose(self, versions: list[str]) -> list[str]:
+        return choose(versions, RULES.stability)
 
-    def needs(self, name: str, version: str) -> Release | None:
-        address = f"{self.address}/pypi/{quote(name)}/{quote(version)}/json"
+    def needs(self, package: Package, version: str) -> Release | None:
+        address = f"{self.address}/pypi/{quote(package.name)}/{quote(version)}/json"
         try:
             answer = self.web.get(address)
             if answer is None:
                 return None
             info = table(answer, "info")
             found = release(info, version)
+            return Release(version, found.requirements, deprecated=is_withdrawn(answer, info))
         except ReadError, WebError:
             return None
-        return Release(version, found.requirements, deprecated=is_withdrawn(answer, info))
 
 
 def is_withdrawn(answer: Mapping[str, object], info: Mapping[str, object]) -> bool:

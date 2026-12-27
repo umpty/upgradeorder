@@ -151,3 +151,113 @@ def test_an_engine_does_not_count_when_the_wish_is_about_something_else(frame: W
     frame.npm_package("old", {"1.0.0": {"engines": {"node": "<1"}}})
     frame.npm("@acme/shop", {"dependencies": {**CORE, "old": "^1.0.0"}})
     assert list(steps(plan(frame))) == ["@acme/shop"]
+
+
+def test_a_peer_under_another_name_is_not_in_the_way(frame: Work) -> None:
+    for optional in (True, False):
+        other = {"peerDependencies": {"@frame/native": "npm:frame@>=20.0.0-beta"}}
+        meta = {"peerDependenciesMeta": {"@frame/native": {"optional": True}}} if optional else {}
+        frame.npm_package("chart", {"1.0.0": {**other, **meta}})
+        frame.npm("@acme/shop", {"dependencies": {**CORE, "chart": "^1.0.0"}})
+        assert ("@acme/shop" in steps(plan(frame))) == optional
+
+
+def test_npm_takes_an_older_copy_when_everything_next_to_it_allows_that(frame: Work) -> None:
+    frame.npm_package("lint", {"8.0.0": {}, "10.0.0": {}})
+    frame.npm_package("rules", {"5.0.0": {"peerDependencies": {"lint": "^8.0.0"}}})
+    frame.npm_package("scripts", {"1.0.0": {"dependencies": {"lint": "*", "rules": "^5.0.0"}}})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "scripts": "^1.0.0"}})
+    assert list(steps(plan(frame))) == ["@acme/shop"]
+    other = {"peerDependencies": {"lint": "^10.0.0"}}
+    frame.npm_package("more", {"1.0.0": other})
+    needs = {"lint": "*", "rules": "^5.0.0", "more": "^1.0.0"}
+    frame.npm_package("scripts", {"1.0.0": {"dependencies": needs}})
+    assert steps(plan(frame)) == {}
+
+
+def test_a_refusal_names_only_what_it_depends_on(frame: Work) -> None:
+    """Every other package at the top would otherwise double the number of combinations."""
+    for number in range(24):
+        frame.npm_package(f"part{number}", {f"{one}.0.0": {} for one in range(1, 4)})
+    parts = {f"part{number}": ">=1" for number in range(24)}
+    icons = {"peerDependencies": CORE}
+    frame.npm_package("icons", {"2.0.0": icons})
+    needs = {"dependencies": {**parts, "icons": "^2.0.0"}, "peerDependencies": {"frame": ">=18"}}
+    frame.npm_package("chart", {f"1.{one}.0": needs for one in range(4)})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, **parts, "chart": "^1.0.0"}})
+    assert [one["repository"] for one in plan(frame)["heldBack"]] == ["@acme/shop"]
+
+
+@pytest.mark.parametrize("carried", [["old"], True])
+def test_what_a_package_carries_along_is_not_installed(
+    frame: Work, carried: list[str] | bool
+) -> None:
+    frame.npm_package("old", {"1.0.0": {"dependencies": {"gone": "^1.0.0"}}})
+    needs = {"dependencies": {"old": "^2.0.0"}, "bundleDependencies": carried}
+    frame.npm_package("chart", {"1.0.0": needs})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "chart": "^1.0.0"}})
+    assert list(steps(plan(frame))) == ["@acme/shop"]
+
+
+def test_a_copy_beside_others_is_what_they_see_from_then_on(frame: Work) -> None:
+    """The old table brings frame 18 beside icons, which was satisfied with 19 higher up."""
+    frame.npm_package("icons", {"1.0.0": {"peerDependencies": {"frame": "^19.0.0"}}})
+    frame.npm_package("table", {"1.0.0": {"peerDependencies": CORE}})
+    needs = {"frame": ">=18", "icons": "^1.0.0", "table": "^1.0.0"}
+    frame.npm_package("site", {"1.0.0": {"dependencies": needs}})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "site": "^1.0.0"}})
+    reasons = plan(frame)["heldBack"][0]["reasons"]
+    assert {(one["other"], *one["through"]) for one in reasons} == {("frame", "site")}
+
+
+def test_a_repository_is_not_in_its_own_directory_of_packages(frame: Work) -> None:
+    """The release of ui that form asks for is another copy, and its peers are looked at."""
+    frame.npm_package("table", {"1.0.0": {"peerDependencies": CORE}, "3.0.0": {}})
+    peers = {"peerDependencies": {"frame": ">=18"}}
+    frame.npm("@acme/ui", {"dependencies": {"table": "^1.0.0", "form": "*"}, **peers}, "v1.0.0")
+    frame.npm_package("form", {"1.0.0": {"dependencies": {"@acme/ui": "~1.0.0"}}})
+    assert [one["repository"] for one in plan(frame)["heldBack"]] == ["@acme/ui"]
+
+
+def test_its_own_release_cannot_be_installed_before_it_is_there(frame: Work) -> None:
+    frame.npm_package("form", {"1.0.0": {"dependencies": {"@acme/ui": "~1.1.0"}}})
+    needs = {"dependencies": {"form": "*"}, "peerDependencies": CORE}
+    frame.npm("@acme/ui", needs, "v1.0.0")
+    assert steps(plan(frame)) == {}
+
+
+def test_a_release_that_is_used_deeper_is_waited_for(frame: Work) -> None:
+    frame.npm("@acme/ui", {"peerDependencies": CORE}, "v1.0.0")
+    frame.npm_package("form", {"1.0.0": {"dependencies": {"@acme/ui": "^1.1.0"}}})
+    frame.npm("@acme/shop", {"dependencies": {**CORE, "form": "^1.0.0"}})
+    found = plan(frame)
+    assert [[one["repository"] for one in wave["repositories"]] for wave in found["waves"]] == [
+        ["@acme/ui"],
+        ["@acme/shop"],
+    ]
+
+
+def test_tells_what_breaks_after_a_release_of_our_own(frame: Work) -> None:
+    """npm takes the newest frame for ui and then stops at table, which nobody asked to change."""
+    frame.npm_package("table", {"1.0.0": {}, "1.1.0": {"peerDependencies": CORE}})
+    frame.npm("@acme/ui", {"dependencies": {"table": "^1.0.0"}, "peerDependencies": CORE}, "v1.0.0")
+    frame.npm_package("form", {"1.0.0": {"dependencies": {"@acme/ui": "^1.0.0"}}})
+    frame.npm("@acme/site", {"dependencies": {"form": "^1.0.0"}})
+    found = plan(frame)
+    assert list(steps(found)) == ["@acme/ui"]
+    held = found["heldBack"][0]
+    assert (held["repository"], held["onlyAfterTheseReleases"]) == ("@acme/site", True)
+    assert "can be installed today, and not after the releases above" in frame.plan(to=WISH).stdout
+
+
+def test_a_copy_that_was_lifted_decides_where_the_next_one_goes(frame: Work) -> None:
+    """The first helper is lifted, so the second stays beside frame 18, where it fits."""
+    helper = {"peerDependencies": {"frame": "*"}, "dependencies": {"inner": "^1.0.0"}}
+    frame.npm_package("inner", {"1.0.0": {"peerDependencies": CORE}})
+    frame.npm_package("helper", {"5.0.0": helper, "8.0.0": {}})
+    frame.npm_package("a", {"1.0.0": {"dependencies": {"helper": "^8.0.0"}}})
+    old = {"dependencies": {"frame": "^18.0.0", "helper": "^5.0.0"}}
+    frame.npm_package("b", {"1.0.0": old})
+    needs = {"dependencies": {**CORE, "a": "^1.0.0", "b": "^1.0.0"}}
+    frame.npm("@acme/shop", needs)
+    assert list(steps(plan(frame))) == ["@acme/shop"]

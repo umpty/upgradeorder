@@ -127,4 +127,5 @@ def blocked_document(blocked: Blocked) -> dict[str, object]:
         ],
         "onlyForDevelopment": blocked.development_only,
         "alsoWithoutTheWish": blocked.broken_today,
+        "onlyAfterTheseReleases": blocked.broken_later,
     }

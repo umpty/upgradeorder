@@ -51,7 +51,12 @@ class Answers(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parts = self.path.strip("/").split("/")
-        if parts[0] == "npm":
+        if "/-/" in self.path:
+            self.send_response(302)
+            self.send_header("Location", f"{NPM}{self.path}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif parts[0] == "npm":
             self.reply(self.npm("/".join(parts[1:])), "application/json")
         elif parts[0] == "simple":
             self.reply(self.python(parts[1]), SIMPLE)

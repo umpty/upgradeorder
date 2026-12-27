@@ -1,15 +1,14 @@
 """Tells whether one repository can be installed, with which versions, or what is in the way."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from upgradeorder.model import BESIDE, Kind, Requirement
-from upgradeorder.nested import Findings, Inspector, pick, refusals
+from upgradeorder.nested import Tree, pick, refusals
 from upgradeorder.solver import ABSENT, Fact, Relation, Rule, Solver, TooHardError
 from upgradeorder.universe import UNKNOWN, Universe
 
 ROOT = ""
-MOST_TURNS = 200
 
 
 @dataclass(frozen=True)
@@ -51,31 +50,30 @@ def resolve(universe: Universe, question: Question) -> Installed | Stuck:
 
 def resolve_nested(universe: Universe, question: Question) -> Installed | Stuck:
     """First with the versions that npm takes by itself, and then with any other."""
-    leaves_out = {question.name, universe.rules.runtime}
+    leaves_out = {universe.rules.runtime}
+    asked = {need.name for need in question.requirements} | leaves_out
+    settled = set(asked)
+
+    def review(chosen: dict[str, str]) -> list[Rule]:
+        if unasked := chosen.keys() - reached(universe, chosen, asked):
+            return [only_when_asked(universe, name, unasked) for name in sorted(unasked)]
+        tree = Tree(universe, question.released, chosen)
+        tree.build(chosen.keys() - leaves_out)
+        refused = refusals(tree, guess=question.guess)
+        mentioned = {universe.names[index] for rule in refused for index, _ in rule.terms}
+        new = mentioned - settled
+        settled.update(new)
+        return [only_when_asked(universe, name, {name}) for name in sorted(new)] + refused
+
     answer: Installed | Stuck = Stuck(())
     for more in (own_picks(universe, question), []):
-        rules = first_rules(universe, question) + more
-        asked = {need.name for need in question.requirements} | leaves_out
-        settled = set(asked)
-        for _ in range(MOST_TURNS):
-            chosen = search(universe, question, rules)
-            if isinstance(chosen, Stuck):
-                answer = chosen
-                break
-            if unasked := chosen.keys() - reached(universe, chosen, asked):
-                rules += [only_when_asked(universe, name, unasked) for name in sorted(unasked)]
-                continue
-            inspector = Inspector(universe, question.released, chosen)
-            names = chosen.keys() - leaves_out
-            refused = refusals(inspector, names, guess=question.guess)
-            if not refused:
-                return installed_nested(inspector, question, chosen, names)
-            rules += refused
-            named = {universe.names[index] for rule in refused for index, _ in rule.terms}
-            rules += [only_when_asked(universe, name, {name}) for name in sorted(named - settled)]
-            settled |= named
-        else:
-            answer = Stuck((), too_hard=True)
+        settled.clear()
+        settled.update(asked)
+        chosen = search(universe, question, first_rules(universe, question) + more, review)
+        if not isinstance(chosen, Stuck):
+            tree = Tree(universe, question.released, chosen)
+            return installed_nested(tree, question, chosen.keys() - leaves_out)
+        answer = chosen
     return answer
 
 
@@ -124,14 +122,9 @@ def picks(universe: Universe, question: Question) -> dict[str, str]:
     return found
 
 
-def installed_nested(
-    inspector: Inspector, question: Question, chosen: dict[str, str], names: set[str]
-) -> Installed:
-    universe = inspector.universe
-    below = Findings()
-    for name in names:
-        if chosen[name] in universe.entries[name].releases:
-            below.add(inspector.inspect(name, chosen[name], (inspector.top,)))
+def installed_nested(tree: Tree, question: Question, names: set[str]) -> Installed:
+    universe, chosen = tree.universe, tree.chosen
+    below = tree.build(names)
     taken = picks(universe, question)
     for name in names:
         release = universe.entries[name].releases.get(chosen[name])
@@ -139,7 +132,8 @@ def installed_nested(
             if need.kind == Kind.PEER and need.name in names and need.name not in taken:
                 taken[need.name] = pick(universe, need, question.released) or chosen[need.name]
     unknown = {name for name in names if chosen[name] not in universe.entries[name].releases}
-    unknown |= below.unknown
+    doubts = [one.fact for one in below.problems if not one.certain]
+    unknown |= {one.needs for one in doubts if one.needs}
     return Installed(
         chosen,
         tuple(sorted(unknown)),
@@ -148,7 +142,7 @@ def installed_nested(
             for name, other in sorted(taken.items())
             if name in chosen and other != chosen[name]
         ),
-        doubts=tuple(dict.fromkeys(below.doubtful)),
+        doubts=tuple(dict.fromkeys(one.constraint for one in doubts if not one.needs)),
         below=tuple(sorted(below.versions)),
     )
 
@@ -158,30 +152,35 @@ def resolve_flat(universe: Universe, question: Question) -> Installed | Stuck:
 
     Composer looks at packages that are asked for, and never adds one because it would fit.
     """
-    rules = first_rules(universe, question)
-    while True:
-        chosen = search(universe, question, rules)
-        if isinstance(chosen, Stuck):
-            return chosen
-        unasked = find_unasked(universe, question, chosen)
-        if not unasked:
-            guessed = (
-                name
-                for name, version in chosen.items()
-                if version == UNKNOWN or version in universe.entries[name].unread
-            )
-            return Installed(chosen, tuple(sorted(guessed)))
-        rules += [asked_rule(universe, name) for name in unasked]
+
+    def review(chosen: dict[str, str]) -> list[Rule]:
+        return [asked_rule(universe, name) for name in find_unasked(universe, question, chosen)]
+
+    chosen = search(universe, question, first_rules(universe, question), review)
+    if isinstance(chosen, Stuck):
+        return chosen
+    guessed = (
+        name
+        for name, version in chosen.items()
+        if version == UNKNOWN or version in universe.entries[name].unread
+    )
+    return Installed(chosen, tuple(sorted(guessed)))
 
 
-def search(universe: Universe, question: Question, rules: list[Rule]) -> dict[str, str] | Stuck:
+def search(
+    universe: Universe,
+    question: Question,
+    rules: list[Rule],
+    review: Callable[[dict[str, str]], list[Rule]],
+) -> dict[str, str] | Stuck:
     own = universe.entries[question.name]
     solver = Solver(
         lambda index, place: (
             []
             if index == own.index and not universe.rules.nested
             else universe.expand(index, place)
-        )
+        ),
+        lambda solution: review(named(universe, solution)),
     )
     raised = {
         question.requirements[place].name: question.requirements[place].constraint
@@ -201,9 +200,13 @@ def search(universe: Universe, question: Question, rules: list[Rule]) -> dict[st
         return Stuck((), too_hard=True)
     if isinstance(result, Rule):
         return Stuck(tuple(result.facts()))
+    return named(universe, result)
+
+
+def named(universe: Universe, solution: dict[int, int]) -> dict[str, str]:
     return {
         universe.names[index]: universe.entries[universe.names[index]].versions[place - 1]
-        for index, place in result.items()
+        for index, place in solution.items()
     }
 
 

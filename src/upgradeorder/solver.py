@@ -37,6 +37,7 @@ class Fact:
     relation: Relation = Relation.NEEDS
     own: int | None = None
     through: str = ""
+    by_order: bool = False
 
 
 @dataclass(eq=False)
@@ -76,9 +77,13 @@ class TooHardError(Exception):
 
 @dataclass
 class Solver:
-    """Variables are added with their number of versions, rules as sets that may not meet."""
+    """Variables are added with their number of versions, rules as sets that may not meet.
+
+    A solution is reviewed before it counts, and the rules that it breaks are taken into account.
+    """
 
     expand: Callable[[int, int], Iterable[Rule]]
+    review: Callable[[dict[int, int]], Iterable[Rule]] = lambda _solution: ()
     limit: int = 200_000
     domains: list[int] = field(default_factory=list)
     preferred: list[int] = field(default_factory=list)
@@ -129,9 +134,14 @@ class Solver:
             if conflict:
                 continue
             choice = self.next_required() or self.next_alternative()
-            if choice is None:
-                return self.solution()
-            conflict = self.choose(*choice)
+            if choice:
+                conflict = self.choose(*choice)
+                continue
+            solution = self.solution()
+            broken = list(self.review(solution))
+            if not broken:
+                return solution
+            conflict = self.introduce(broken)
 
     def choose(self, variable: int, allowed: int) -> Rule | None:
         self.level += 1
