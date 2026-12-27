@@ -38,8 +38,11 @@ class Rules(Protocol):
     def stability_flag(self, constraint: str) -> int | None:
         """The least finished versions that a requirement lets in by itself."""
 
-    def allows(self, constraint: str, version: str) -> bool:
-        """Raises RuleError when one of them is not readable."""
+    def allows(self, constraint: str, version: str, *, unfinished: bool = False) -> bool:
+        """Raises RuleError when one of them is not readable. Unfinished versions can be let in."""
+
+    def applies(self, condition: str, runtime: str, extra: str) -> bool:
+        """Tells whether a requirement with a condition counts for a version of the language."""
 
     def overlaps(self, first: str, second: str) -> bool:
         """Tells whether some version is allowed by both constraints."""

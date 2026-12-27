@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 type Json = dict[str, Any]
 type Published = dict[str, dict[str, Json]]
+BROKEN = "installed with a dependency that is missing or does not fit: "
 
 
 def quiet(
@@ -96,7 +97,7 @@ class Follower:
                 self.wrong.append(f"{one['repository']} is not held back")
         for one in plan["notAffected"]:
             self.counts["not affected"] += 1
-            if not self.can_go(one | {"versions": {}}, {}):
+            if not self.stays(one["repository"]):
                 self.wrong.append(f"{one['repository']} is affected")
         self.counts["not certain"] += len(plan["notCertain"])
 
@@ -109,7 +110,9 @@ class Follower:
         available = self.released | group
         self.counts["goes"] += 1
         said = self.world.refusal(name, self.after(step, step["changes"]), available, step)
-        if said:
+        if said and said.startswith(BROKEN):
+            self.counts["goes, but npm leaves something out"] += 1
+        elif said:
             self.wrong.append(f"{name} cannot go in wave {wave}: {said}")
         if group:
             self.counts["together"] += 1
@@ -128,6 +131,15 @@ class Follower:
                 asked["runtime"] = change["from"]
             if not self.world.refusal(name, self.after(step, rest), available, asked):
                 self.wrong.append(f"{name} did not need {change}")
+
+    def stays(self, name: str) -> bool:
+        """Tells whether a repository without the wish installs as it is."""
+        asked: Json = {"rootVersion": None, "versions": {}}
+        said = [
+            self.world.refusal(name, self.world.files[name], {}, asked | {"runtime": runtime})
+            for runtime in self.world.runtimes
+        ]
+        return any(one is None or one.startswith(BROKEN) for one in said)
 
     def can_go(self, step: Json, released: Published) -> bool:
         """Tries every version of the language with every change that is possible."""

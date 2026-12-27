@@ -10,7 +10,7 @@ from itertools import islice, product
 from pathlib import Path
 from typing import override
 
-from tests.prove.follow import Json, Published, copied, git, main, quiet
+from tests.prove.follow import BROKEN, Json, Published, copied, git, main, quiet
 
 from upgradeorder.known import Known, save
 from upgradeorder.model import Package
@@ -227,7 +227,11 @@ class NpmWorld:
             place,
             {"npm_config_userconfig": str(place / "none"), "npm_config_update_notifier": "false"},
         )
-        return result.stdout + result.stderr if result.returncode else None
+        if result.returncode:
+            return result.stdout + result.stderr
+        # npm can say that it is done and leave out what did not fit.
+        listed = quiet(["npm", "ls", "--all", "--package-lock-only"], place)
+        return BROKEN + listed.stdout if listed.returncode else None
 
     def possible(self, name: str, released: Published) -> Iterator[Json]:
         """npm does not search, so every combination of direct dependencies is tried."""

@@ -13,6 +13,7 @@ class Kind(StrEnum):
     PEER = "peer"
     PLATFORM = "platform"
     ENGINE = "engine"
+    EXTRA = "extra"
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class Requirement:
     kind: Kind = Kind.NEEDS
     optional: bool = False
     condition: str = ""
+    extra: str = ""
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,7 @@ class Repository:
     path: Path
     manifest: Manifest
     released: tuple[Release, ...] = ()
+    unread: tuple[str, ...] = ()
     latest: str | None = None
     branch: str | None = None
     changed: int | None = None
@@ -80,6 +83,7 @@ class Package:
     releases: dict[str, Release] = field(default_factory=dict)
     known: bool = True
     latest: str | None = None
+    unread: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

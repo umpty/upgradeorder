@@ -15,9 +15,10 @@ from upgradeorder.resolve import NOT_ASKED, Installed, Stuck, resolve
 from upgradeorder.rules.base import Rules
 from upgradeorder.scan import published
 from upgradeorder.solver import Fact
-from upgradeorder.universe import UNKNOWN, Universe
+from upgradeorder.universe import UNKNOWN, Universe, without_extra
 
 LARGEST_GROUP_TO_SPLIT = 12
+NOT_FOR_USERS = frozenset({Kind.DEVELOPMENT, Kind.EXTRA})
 OWN_BUSINESS = frozenset({Kind.DEVELOPMENT, Kind.PLATFORM})
 
 
@@ -77,6 +78,20 @@ class Options:
     development: bool = True
 
 
+def without_extras(edits: tuple[Edit, ...]) -> tuple[Edit, ...]:
+    """An extra is written on the line of its package, so it changes along with that."""
+    changed = {(without_extra(edit.requirement.name), edit.constraint) for edit in edits}
+    return tuple(
+        edit
+        for edit in edits
+        if "[" not in edit.requirement.name
+        or (without_extra(edit.requirement.name), edit.constraint) not in changed
+        or not any(
+            other.requirement.name == without_extra(edit.requirement.name) for other in edits
+        )
+    )
+
+
 class Planner:
     def __init__(
         self,
@@ -94,7 +109,7 @@ class Planner:
             name: tuple(
                 requirement
                 for requirement in one.manifest.release.requirements
-                if options.development or requirement.kind != Kind.DEVELOPMENT
+                if options.development or requirement.kind not in NOT_FOR_USERS
             )
             for name, one in self.repositories.items()
         }
@@ -149,7 +164,7 @@ class Planner:
         return repository.manifest.name or f"({repository.path})"
 
     def next_number(self, repository: Repository) -> str:
-        taken = {release.version for release in repository.released}
+        taken = {release.version for release in repository.released} | {*repository.unread}
         number = self.rules.next_release(repository.latest or "0.0.0")
         while number in taken:
             number = self.rules.next_release(number)
@@ -159,7 +174,10 @@ class Planner:
         """Our own packages with their releases. Without a release nothing is known about them."""
         return [
             Package(
-                name, {release.version: release for release in one.released}, bool(one.released)
+                name,
+                {release.version: release for release in one.released},
+                bool(one.released or one.unread),
+                unread=list(one.unread),
             )
             for name, one in self.repositories.items()
         ]
@@ -311,7 +329,9 @@ class Planner:
         repository = self.repositories[name]
         planned = self.universe.entries[name].releases[self.numbers[name]]
         last = next((one for one in repository.released if one.version == repository.latest), None)
-        return last is not None and set(planned.requirements) != set(last.requirements)
+        if last is None:
+            return repository.latest is not None
+        return set(planned.requirements) != set(last.requirements)
 
     def smaller_group(self, group: dict[str, Possible]) -> dict[str, Possible] | None:
         """A part of the group that does not need the rest of it."""
@@ -399,7 +419,7 @@ class Planner:
         versions = {
             other: version
             for other, version in result.installed.versions.items()
-            if other not in {name, self.rules.runtime} and version != UNKNOWN
+            if other not in {name, self.rules.runtime} and version != UNKNOWN and "[" not in other
         }
         published_edits = any(edit.requirement.kind not in OWN_BUSINESS for edit in result.edits)
         needed = self.needs_release(name, result.requirements, released or self.released)
@@ -411,7 +431,7 @@ class Planner:
         )
         return Move(
             repository=repository,
-            edits=result.edits,
+            edits=without_extras(result.edits),
             release=release,
             unreleased=release is not None and not published_edits,
             versions=versions,
@@ -456,7 +476,7 @@ class Planner:
         repository = self.repositories[name]
         last = next((one for one in repository.released if one.version == repository.latest), None)
         if last is None:
-            return False
+            return repository.latest is not None
         now = {one for one in requirements if one.kind not in OWN_BUSINESS}
         return now != set(last.requirements) and not self.last_release_will_do(name, last, released)
 
@@ -564,7 +584,7 @@ class Planner:
 
     def works_without_tools(self, name: str) -> bool:
         everything = self.requirements[name]
-        self.requirements[name] = tuple(one for one in everything if one.kind != Kind.DEVELOPMENT)
+        self.requirements[name] = tuple(one for one in everything if one.kind not in NOT_FOR_USERS)
         try:
             return len(self.requirements[name]) < len(everything) and isinstance(
                 self.try_one(name, self.released), Possible

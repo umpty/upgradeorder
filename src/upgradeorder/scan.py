@@ -7,8 +7,8 @@ from pathlib import Path, PurePosixPath
 
 from upgradeorder import git
 from upgradeorder.model import Kind, Manifest, Problem, Release, Repository
-from upgradeorder.read import composer, npm
-from upgradeorder.read.values import ReadError, read_file
+from upgradeorder.read import composer, npm, python
+from upgradeorder.read.values import NothingHereError, ReadError, read_file
 from upgradeorder.rules import RULES
 from upgradeorder.rules.base import Rules
 
@@ -30,7 +30,11 @@ class Reader:
 READERS = (
     Reader(composer.ECOSYSTEM, composer.FILE, composer.parse, prefixed_tags=False),
     Reader(npm.ECOSYSTEM, npm.FILE, npm.parse, prefixed_tags=True, members=npm.workspaces),
+    Reader(python.ECOSYSTEM, "pyproject.toml", python.parse_pyproject, True, python.workspaces),
+    Reader(python.ECOSYSTEM, "setup.cfg", python.parse_setup_cfg, prefixed_tags=True),
+    Reader(python.ECOSYSTEM, "requirements.txt", python.parse_requirements, prefixed_tags=True),
 )
+NEEDS_CODE = {"setup.py": "would have to run to tell what it needs", "Pipfile": "is not supported"}
 
 
 @dataclass
@@ -65,7 +69,8 @@ def scan(paths: Iterable[Path], readers: tuple[Reader, ...] = READERS) -> Scan:
 
 
 def has_manifest(directory: Path, readers: tuple[Reader, ...]) -> bool:
-    return any((directory / reader.file).exists() for reader in readers)
+    files = [*(reader.file for reader in readers), *NEEDS_CODE]
+    return any((directory / file).exists() for file in files)
 
 
 def directories(
@@ -135,16 +140,26 @@ def may_enter(path: Path) -> bool:
 
 def read_directory(directory: Path, readers: tuple[Reader, ...], result: Scan) -> None:
     found = [reader for reader in readers if (directory / reader.file).exists()]
-    if not found:
-        files = " or ".join(reader.file for reader in readers)
-        result.problems.append(Problem(str(directory), f"has no {files} in its root"))
+    done: set[str] = set()
     for reader in found:
+        if reader.ecosystem in done:
+            continue
         try:
             manifest = reader.parse(read_file(directory / reader.file))
+        except NothingHereError:
+            continue
         except ReadError as error:
             result.problems.append(Problem(str(directory / reader.file), str(error)))
-            continue
-        result.repositories.append(repository(directory, manifest, reader, result.problems))
+        else:
+            result.repositories.append(repository(directory, manifest, reader, result.problems))
+        done.add(reader.ecosystem)
+    if python.ECOSYSTEM not in done:
+        for name, why in NEEDS_CODE.items():
+            if (directory / name).exists():
+                result.problems.append(Problem(str(directory / name), why))
+                return
+    if not done:
+        result.problems.append(Problem(str(directory), "has no file that can be read in its root"))
 
 
 def repository(
@@ -152,14 +167,14 @@ def repository(
 ) -> Repository:
     rules = RULES[manifest.ecosystem]
     notes: list[str] = []
-    released: dict[str, Release] = {}
-    latest = branch = changed = None
+    past = History()
+    branch = changed = None
     root = clone_of(directory)
     if root:
         try:
             branch, changed = git.branch(root), git.changed(root)
-            released, latest = releases(root, directory, manifest, reader, notes)
-            if not released and git.is_shallow(root):
+            past = history(root, directory, manifest, reader)
+            if not past.latest and git.is_shallow(root):
                 notes.append("this is a shallow clone, which can be without its tags")
             read = {
                 PurePosixPath(one.relative_to(directory))
@@ -169,19 +184,20 @@ def repository(
         except (git.GitError, UnicodeDecodeError) as error:
             problems.append(Problem(str(directory), f"git cannot read it: {error}"))
     version = manifest.release.version
-    if not released and version and rules.readable(version):
-        released = {version: published(manifest, version)}
-        latest = version
+    if not past.latest and version and rules.readable(version):
+        past.released = {version: published(manifest, version)}
+        past.latest = version
         notes.append(f"no tag was found, so {version} is taken from {reader.file}")
     return Repository(
         name=manifest.name or directory.resolve().name,
         path=directory,
         manifest=manifest,
-        released=tuple(released.values()),
-        latest=latest,
+        released=tuple(past.released.values()),
+        unread=tuple(past.unread),
+        latest=past.latest,
         branch=branch,
         changed=changed,
-        notes=tuple(notes),
+        notes=(*past.notes, *notes),
     )
 
 
@@ -208,12 +224,21 @@ def published(manifest: Manifest, version: str) -> Release:
     )
 
 
-def releases(
-    root: Path, directory: Path, manifest: Manifest, reader: Reader, notes: list[str]
-) -> tuple[dict[str, Release], str | None]:
+@dataclass
+class History:
+    """The tagged versions of a package, and the ones whose needs are not known."""
+
+    released: dict[str, Release] = field(default_factory=dict)
+    unread: list[str] = field(default_factory=list)
+    latest: str | None = None
+    notes: list[str] = field(default_factory=list)
+
+
+def history(root: Path, directory: Path, manifest: Manifest, reader: Reader) -> History:
     """All tagged versions with what each asks for, and the last one on this branch."""
+    found = History()
     if not manifest.name:
-        return {}, None
+        return found
     rules = RULES[manifest.ecosystem]
     versions = {
         version: tag
@@ -222,27 +247,32 @@ def releases(
     }
     newest = rules.ordered(versions)[-MOST_TAGS:]
     if len(newest) < len(versions):
-        notes.append(f"only the newest {MOST_TAGS} of {len(versions)} tags were read")
+        found.notes.append(f"only the newest {MOST_TAGS} of {len(versions)} tags were read")
     file = PurePosixPath(directory.resolve().relative_to(root).as_posix()) / reader.file
     contents = git.files(root, [versions[version].commit for version in newest], file)
     parsed: dict[bytes, Manifest | None] = {}
-    found = {}
-    unread = []
+    strangers = set()
     for version in newest:
         content = contents.get(versions[version].commit)
-        if content is None:
-            continue
-        if content not in parsed:
+        if content is not None and content not in parsed:
             parsed[content] = parse_or_none(reader, content)
-        old = parsed[content]
+        old = parsed.get(content) if content is not None else None
         if old is None:
-            unread.append(version)
+            found.unread.append(version)
         elif old.name == manifest.name:
-            found[version] = published(old, version)
-    if unread:
-        notes.append(f"{reader.file} cannot be read in {len(unread)} tags, such as {unread[-1]}")
-    merged = [version for version in found if versions[version].merged]
-    return found, last_finished(merged or list(found), rules)
+            found.released[version] = published(old, version)
+        else:
+            strangers.add(version)
+    if found.unread:
+        count, last = len(found.unread), found.unread[-1]
+        found.notes.append(
+            f"what {count} older releases ask for is not known, because {reader.file} is missing "
+            f"or cannot be read there, such as {last}"
+        )
+    own = [version for version in newest if version not in strangers]
+    merged = [version for version in own if versions[version].merged]
+    found.latest = last_finished(merged or own, rules)
+    return found
 
 
 def parse_or_none(reader: Reader, content: bytes) -> Manifest | None:

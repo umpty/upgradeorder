@@ -119,7 +119,7 @@ def test_a_tag_whose_file_cannot_be_read_is_named(work: Work) -> None:
     git(place, "commit", "-q", "-a", "-m", "broken")
     git(place, "tag", "1.1.0")
     (place / "composer.json").write_bytes(good)
-    assert "cannot be read in 1 tags, such as 1.1.0" in work.plan().stdout
+    assert "what 1 older releases ask for is not known" in work.plan().stdout
 
 
 def test_more_files_in_one_clone_are_named(work: Work) -> None:

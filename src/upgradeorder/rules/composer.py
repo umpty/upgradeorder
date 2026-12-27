@@ -316,8 +316,11 @@ class ComposerRules:
     def stability_flag(self, constraint: str) -> int | None:
         return stability_flag(constraint)
 
-    def allows(self, constraint: str, version: str) -> bool:
+    def allows(self, constraint: str, version: str, *, unfinished: bool = False) -> bool:  # noqa: ARG002
         return parse_constraint(constraint).allows(parse_version(version))
+
+    def applies(self, condition: str, runtime: str, extra: str) -> bool:
+        raise NotImplementedError(f"Composer has no conditions: {condition} {runtime} {extra}")
 
     def overlaps(self, first: str, second: str) -> bool:
         both = (parse_constraint(first), parse_constraint(second))

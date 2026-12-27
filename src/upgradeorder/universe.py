@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from upgradeorder.model import BESIDE, Kind, Package, Release, Requirement
 from upgradeorder.rules.base import RuleError, Rules
@@ -21,6 +21,8 @@ class Entry:
     known: bool
     planned: str | None
     latest: str | None = None
+    unread: set[str] = field(default_factory=set)
+    extras: list[str] = field(default_factory=list)
     stabilities: list[int] = field(default_factory=list)
     shared: dict[tuple[str, object], int] = field(default_factory=dict)
     asked: set[str] | None = None
@@ -33,6 +35,10 @@ class Entry:
 
     def bit(self, version: str) -> int:
         return 1 << (self.versions.index(version) + 1)
+
+
+def without_extra(name: str) -> str:
+    return name.split("[", 1)[0]
 
 
 class Universe:
@@ -53,6 +59,7 @@ class Universe:
         self.expansions: dict[tuple[int, int], list[Rule]] = {}
         self.stand_ins: dict[str, dict[str, list[tuple[str, str]]]] = defaultdict(dict)
         self.not_understood: set[str] = set()
+        self.conditions: dict[tuple[str, str], int] = {}
         self.starts: dict[tuple[str, int, bool], int] = {}
         self.pins = {*rules.pins, *pins} - set(rules.runtimes)
         self.add_entry(
@@ -64,8 +71,7 @@ class Universe:
             given[name] = Package(name)
         for name in sorted(given):
             self.add_entry(given[name], planned.get(name))
-        for name in sorted(self.mentioned() - self.entries.keys()):
-            self.add_entry(Package(name, known=False), None)
+        self.ensure(sorted(self.mentioned()))
         for name, entry in self.entries.items():
             for release in entry.releases.values():
                 self.index_stand_ins(name, release)
@@ -74,7 +80,7 @@ class Universe:
         releases = dict(package.releases)
         if planned:
             releases[planned.version] = planned
-        versions = self.rules.ordered(releases)
+        versions = self.rules.ordered([*releases, *package.unread])
         if not package.known:
             versions.append(UNKNOWN)
         entry = Entry(
@@ -85,6 +91,7 @@ class Universe:
             planned.version if planned else None,
             package.latest,
         )
+        entry.unread = set(package.unread)
         entry.stabilities = [
             self.rules.stability(version) if version != UNKNOWN else 0 for version in versions
         ]
@@ -101,6 +108,8 @@ class Universe:
 
     def asked_by(self, name: str) -> set[str]:
         """The names that any version of a package asks for."""
+        if without_extra(name) != name:
+            return {without_extra(name)}
         entry = self.entries[name]
         if entry.asked is None:
             entry.asked = {
@@ -126,10 +135,21 @@ class Universe:
                 self.stand_ins[other].setdefault(name, []).append((release.version, constraint))
 
     def ensure(self, names: Iterable[str]) -> None:
-        """Makes names of a repository known that no package mentions."""
+        """Makes names known that are asked for. An extra is a package of its own here."""
         for name in names:
-            if name not in self.entries:
+            if name in self.entries:
+                continue
+            base = without_extra(name)
+            self.ensure([base] if base != name else [])
+            if base == name:
                 self.add_entry(Package(name, known=False), None)
+                continue
+            real = self.entries[base]
+            self.entries[name] = replace(
+                real, index=len(self.names), releases={}, shared={}, asked=None, alike={}
+            )
+            self.names.append(name)
+            real.extras.append(name)
 
     def plan_release(self, name: str, release: Release) -> None:
         """Sets what the planned version of a repository of our own asks for."""
@@ -137,7 +157,9 @@ class Universe:
         if entry.planned is None:
             raise AssertionError(f"{name} has no planned version")
         entry.releases[entry.planned] = release
-        self.expansions.pop((entry.index, entry.versions.index(entry.planned) + 1), None)
+        place = entry.versions.index(entry.planned) + 1
+        for one in (name, *entry.extras):
+            self.expansions.pop((self.entries[one].index, place), None)
 
     def start(self, name: str, lowest: int, *, guess: bool) -> int:
         """The versions of a package that are finished enough to be looked at, and absent."""
@@ -148,7 +170,7 @@ class Universe:
             for place, version in enumerate(entry.versions, 1):
                 if (
                     guess
-                    if version == UNKNOWN
+                    if version == UNKNOWN or version in entry.unread
                     else entry.stabilities[place - 1] >= lowest or version == entry.planned
                 ):
                     allowed |= 1 << place
@@ -164,14 +186,43 @@ class Universe:
             entry = self.entries[name]
             allowed = 0
             try:
-                for place, version in enumerate(entry.versions, 1):
-                    if version == UNKNOWN or self.rules.allows(constraint, version):
-                        allowed |= 1 << place
+                allowed = self.fitting(entry, constraint)
             except RuleError:
                 self.not_understood.add(f"{name} {constraint}")
                 allowed = entry.bit(UNKNOWN) if UNKNOWN in entry.versions else 0
             self.masks[key] = allowed
         return self.masks[key]
+
+    def fitting(self, entry: Entry, constraint: str) -> int:
+        """An unfinished version only counts by itself when there is nothing else."""
+        only_unfinished = not any(entry.stabilities)
+        allowed = 0
+        for place, version in enumerate(entry.versions, 1):
+            release = entry.releases.get(version)
+            withdrawn = release and release.deprecated and not self.rules.nested
+            if version == UNKNOWN or (
+                self.rules.allows(constraint, version, unfinished=only_unfinished)
+                and (not withdrawn or constraint == f"=={version}")
+            ):
+                allowed |= 1 << place
+        return allowed
+
+    def runtimes_for(self, requirement: Requirement) -> int:
+        """The versions of the language for which a requirement counts."""
+        key = (requirement.condition, requirement.extra)
+        if key not in self.conditions:
+            entry = self.entries[self.rules.runtime]
+            found = 0
+            for place, version in enumerate(entry.versions, 1):
+                try:
+                    counts = self.rules.applies(requirement.condition, version, requirement.extra)
+                except RuleError:
+                    self.not_understood.add(requirement.condition)
+                    counts = True
+                if counts:
+                    found |= 1 << place
+            self.conditions[key] = found
+        return self.conditions[key]
 
     def planned_bit(self, name: str) -> int:
         entry = self.entries[name]
@@ -255,6 +306,13 @@ class Universe:
         if not refused:
             return None
         combined = dict(terms)
+        if requirement.condition:
+            runtime = self.entries[self.rules.runtime]
+            counts = self.runtimes_for(requirement)
+            if not counts:
+                return None
+            if counts != runtime.present:
+                combined[runtime.index] = combined.get(runtime.index, -1) & counts
         combined[entry.index] = combined.get(entry.index, everything) & refused
         if not requirement.optional:
             stand_ins = self.stand_in_masks(
@@ -274,7 +332,27 @@ class Universe:
             self.expansions[key] = list(self.expansion(self.names[index], place))
         return self.expansions[key]
 
+    def expansion_of_extra(self, name: str, place: int) -> Iterable[Rule]:
+        """An extra comes with its package in the same version, and with what it adds."""
+        entry, base = self.entries[name], self.entries[without_extra(name)]
+        here = 1 << place
+        version = entry.versions[place - 1]
+        fact = Fact(name, version, without_extra(name), f"=={version}")
+        yield Rule(
+            tuple(sorted(((entry.index, here), (base.index, (base.present | ABSENT) & ~here)))),
+            fact,
+        )
+        release = base.releases.get(version)
+        for one in release.requirements if release else ():
+            if f"{without_extra(name)}[{one.extra}]" == name:
+                fact = Fact(name, version, one.name, one.constraint)
+                if rule := self.needs({entry.index: here}, one, fact):
+                    yield rule
+
     def expansion(self, name: str, place: int) -> Iterable[Rule]:
+        if without_extra(name) != name:
+            yield from self.expansion_of_extra(name, place)
+            return
         entry = self.entries[name]
         release = entry.releases.get(entry.versions[place - 1])
         if release is None:
@@ -282,7 +360,7 @@ class Universe:
         if not entry.shared:
             self.group_versions(entry)
         for requirement in release.requirements:
-            if self.rules.nested and requirement.kind == Kind.NEEDS:
+            if requirement.extra or (self.rules.nested and requirement.kind == Kind.NEEDS):
                 continue
             versions = self.sharing(entry, place, ("needs", requirement))
             fact = Fact(

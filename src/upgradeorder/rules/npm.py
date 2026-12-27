@@ -231,8 +231,11 @@ class NpmRules:
     def stability_flag(self, constraint: str) -> int | None:  # noqa: ARG002 (the range decides)
         return None
 
-    def allows(self, constraint: str, version: str) -> bool:
+    def allows(self, constraint: str, version: str, *, unfinished: bool = False) -> bool:  # noqa: ARG002
         return parse_constraint(constraint).allows(parse_version(version))
+
+    def applies(self, condition: str, runtime: str, extra: str) -> bool:
+        raise NotImplementedError(f"npm has no conditions: {condition} {runtime} {extra}")
 
     def overlaps(self, first: str, second: str) -> bool:
         raise NotImplementedError(f"npm has no packages that stand in: {first}, {second}")

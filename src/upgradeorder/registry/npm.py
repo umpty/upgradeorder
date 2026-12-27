@@ -26,6 +26,9 @@ class NpmRegistry:
     def is_askable(self, name: str) -> bool:
         return NAME.fullmatch(name) is not None and name != "node"
 
+    def complete(self, package: Package, versions: list[str]) -> list[str]:
+        return [version for version in versions if version in package.releases]
+
     def fetch(self, name: str) -> Package | None:
         answer = self.web.get(f"{self.address}/{quote(name, safe='@')}", SHORT)
         if answer is None:

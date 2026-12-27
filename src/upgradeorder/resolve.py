@@ -131,7 +131,11 @@ def resolve_flat(universe: Universe, question: Question) -> Installed | Stuck:
             return chosen
         unasked = find_unasked(universe, question, chosen)
         if not unasked:
-            guessed = (name for name, version in chosen.items() if version == UNKNOWN)
+            guessed = (
+                name
+                for name, version in chosen.items()
+                if version == UNKNOWN or version in universe.entries[name].unread
+            )
             return Installed(chosen, tuple(sorted(guessed)))
         rules += [asked_rule(universe, name) for name in unasked]
 

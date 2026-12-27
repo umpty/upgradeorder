@@ -10,6 +10,7 @@ from typing import Protocol
 from upgradeorder.model import Kind, Package, Repository, Requirement, newest
 from upgradeorder.registry.web import WebError
 from upgradeorder.rules.base import RuleError, Rules
+from upgradeorder.universe import without_extra
 
 AT_ONCE = 8
 MOST_PACKAGES = 20_000
@@ -29,6 +30,9 @@ class Registry(Protocol):
 
     def fetch(self, name: str) -> Package | None:
         """All versions of a package, or nothing when the registry does not have it."""
+
+    def complete(self, package: Package, versions: list[str]) -> list[str]:
+        """Finds out what these versions need, and returns the ones for which that is known."""
 
 
 @dataclass
@@ -55,10 +59,7 @@ def choose_names(
     local = {one.manifest.name for one in mine if one.manifest.name}
     owners = {owner(name) for name in local} - {None}
     names = Names()
-    wanted = {need.name for one in mine for need in one.manifest.release.requirements}
-    wanted |= {
-        need.name for one in mine for release in one.released for need in release.requirements
-    }
+    wanted = {without_extra(need.name) for need in own_needs(mine, registry.ecosystem)}
     for name in sorted(wanted - local):
         if not registry.is_askable(name):
             continue
@@ -115,8 +116,9 @@ class Collector:
             package.releases = {
                 version: package.releases[version]
                 for version in self.order[name]
-                if version in kept
+                if version in kept and version in package.releases
             }
+            package.unread = [version for version in package.unread if version in kept]
 
     def ask(self, name: str) -> Package | str:
         try:
@@ -128,7 +130,7 @@ class Collector:
         if isinstance(answer, str):
             self.missing[name] = answer
             return False
-        order = self.rules.ordered(answer.releases)
+        order = self.rules.ordered([*answer.releases, *answer.unread])
         if not order:
             self.missing[name] = NO_RELEASES
             return False
@@ -143,7 +145,7 @@ class Collector:
         waiting = list(questions)
         while waiting:
             question = waiting.pop()
-            name = question.need.name
+            name = without_extra(question.need.name)
             if question in self.seen or name in self.left_out:
                 continue
             self.seen.add(question)
@@ -155,7 +157,7 @@ class Collector:
         return found
 
     def further(self, question: Question) -> list[Question]:
-        name, constraint = question.need.name, question.need.constraint
+        name, constraint = without_extra(question.need.name), question.need.constraint
         if question.all_versions:
             return self.lower(name, constraint)
         order = self.order[name]
@@ -177,11 +179,12 @@ class Collector:
         if place >= before:
             return []
         self.lowest[name] = place
-        releases = self.packages[name].releases
+        package = self.packages[name]
+        known = self.registry.complete(package, order[place:before])
         return [
             Question(need, all_versions=not self.rules.nested or need.kind == Kind.PEER)
-            for version in order[place:before]
-            for need in releases[version].requirements
+            for version in known
+            for need in package.releases[version].requirements
         ]
 
     def allows(self, constraint: str, version: str) -> bool:

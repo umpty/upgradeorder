@@ -11,6 +11,13 @@ class ReadError(Exception):
     """A file cannot be read or does not hold what it should."""
 
 
+class NothingHereError(ReadError):
+    """The file is fine and has nothing about dependencies in it."""
+
+    def __init__(self) -> None:
+        super().__init__("says nothing about dependencies")
+
+
 def read_file(path: Path) -> bytes:
     """Reads a regular file. Links are not followed: they can lead out of the repository."""
     try:

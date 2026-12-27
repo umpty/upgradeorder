@@ -1,16 +1,21 @@
 """Makes small repositories and runs the installed program on them."""
 
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
+from upgradeorder.cli import main
 from upgradeorder.known import Known, save
 from upgradeorder.model import Package
-from upgradeorder.read import npm
+from upgradeorder.read import npm, python
 from upgradeorder.read.composer import release
 
 SCRIPT = Path(sys.executable).with_name("upgradeorder")
@@ -26,6 +31,13 @@ def git(directory: Path, *arguments: str) -> None:
         check=True,
         capture_output=True,
     )
+
+
+@dataclass(frozen=True)
+class Result:
+    returncode: int
+    stdout: str
+    stderr: str
 
 
 class Work:
@@ -87,6 +99,34 @@ class Work:
         releases = {version: npm.release(values, version) for version, values in versions.items()}
         self.known.packages.setdefault("npm", {})[name] = Package(name, releases)
 
+    def python(self, name: str, content: str, *versions: str, file: str = "pyproject.toml") -> Path:
+        """A clone of a Python project that never changed what it asks for."""
+        place = self.top / name
+        place.mkdir(exist_ok=True)
+        for version in versions or [""]:
+            (place / file).write_text(content, encoding="utf-8")
+            git(place, "init", "-q", "-b", "main")
+            git(place, "add", ".")
+            git(place, "commit", "-q", "--allow-empty", "-m", "change")
+            if version:
+                git(place, "tag", version)
+        return place
+
+    def python_package(
+        self,
+        name: str,
+        versions: Mapping[str, Mapping[str, object]],
+        unread: list[str] | None = None,
+    ) -> None:
+        releases = {
+            version: replace(
+                python.release(values, version), deprecated=bool(values.get("withdrawn"))
+            )
+            for version, values in versions.items()
+        }
+        package = Package(name, releases, unread=unread or [])
+        self.known.packages.setdefault("python", {})[name] = package
+
     def frame(self) -> None:
         self.package(
             "frame/core",
@@ -97,19 +137,23 @@ class Work:
             },
         )
 
-    def run(
-        self, *arguments: str | Path, environment: Mapping[str, str] | None = None
-    ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [SCRIPT, *map(str, arguments)],
-            check=False,
-            capture_output=True,
-            encoding="utf-8",
-            stdin=subprocess.DEVNULL,
-            env=os.environ | {"PYTHONIOENCODING": "utf-8"} | dict(environment or {}),
-        )
+    def run(self, *arguments: str | Path, environment: Mapping[str, str] | None = None) -> Result:
+        """Runs the program in this process, which is a lot faster than starting it."""
+        output, errors = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", ["upgradeorder", *map(str, arguments)]),
+            mock.patch.object(sys, "stdin", io.StringIO()),
+            mock.patch.dict(os.environ, environment or {}),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(errors),
+        ):
+            try:
+                code = main()
+            except SystemExit as stopped:
+                code = stopped.code if isinstance(stopped.code, int) else 1
+        return Result(code, output.getvalue(), errors.getvalue())
 
-    def plan(self, *arguments: str, to: str = "frame/*:^8.0") -> subprocess.CompletedProcess[str]:
+    def plan(self, *arguments: str, to: str = "frame/*:^8.0") -> Result:
         save(self.known, self.data)
         return self.run("plan", self.top, "--data", self.data, "--to", to, *arguments)
 

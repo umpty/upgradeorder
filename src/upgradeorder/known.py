@@ -49,7 +49,7 @@ def packed(package: Package) -> dict[str, object]:
         content: dict[str, object] = {}
         if release.requirements:
             content["requires"] = [
-                [one.name, one.constraint, str(one.kind), one.optional, one.condition]
+                [one.name, one.constraint, str(one.kind), one.optional, one.condition, one.extra]
                 for one in release.requirements
             ]
         for part in ("replaces", "provides", "conflicts"):
@@ -60,7 +60,7 @@ def packed(package: Package) -> dict[str, object]:
         key = json.dumps(content)
         groups.setdefault(key, ([], content))[0].append(version)
     releases = [{"versions": versions, **content} for versions, content in groups.values()]
-    return {"latest": package.latest, "releases": releases}
+    return {"latest": package.latest, "releases": releases, "unread": package.unread}
 
 
 def unpacked(name: str, values: Mapping[str, object]) -> Package:
@@ -79,14 +79,21 @@ def unpacked(name: str, values: Mapping[str, object]) -> Package:
             releases[version] = Release(
                 version, requirements, replaces, provides, conflicts, deprecated=old
             )
-    return Package(name, releases, latest=text(values, "latest"))
+    unread = [one for one in items(values, "unread") if isinstance(one, str)]
+    return Package(name, releases, latest=text(values, "latest"), unread=unread)
 
 
 def requirement(fields: object) -> Requirement:
     match fields:
-        case [str(name), str(constraint), str(kind), bool(optional), str(condition)]:
-            if kind in set(Kind):
-                return Requirement(name, constraint, Kind(kind), optional, condition)
+        case [
+            str(name),
+            str(constraint),
+            str(kind),
+            bool(optional),
+            str(condition),
+            str(extra),
+        ] if kind in set(Kind):
+            return Requirement(name, constraint, Kind(kind), optional, condition, extra)
     raise ReadError("holds a requirement that is not complete")
 
 

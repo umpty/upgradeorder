@@ -1,9 +1,9 @@
 WORLDS ?= 20
 SEED ?= 0
 
-.PHONY: prove prove-rules prove-composer prove-npm
+.PHONY: prove prove-rules prove-composer prove-npm prove-python
 
-prove: prove-rules prove-composer prove-npm
+prove: prove-rules prove-composer prove-npm prove-python
 
 prove-rules:
 	uv run python -m tests.prove.rules --seed $(SEED)
@@ -13,3 +13,6 @@ prove-composer:
 
 prove-npm:
 	uv run python -m tests.prove.npm --worlds $(WORLDS) --seed $(SEED)
+
+prove-python:
+	uv run python -m tests.prove.python --worlds $(WORLDS) --seed $(SEED)

@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from upgradeorder.model import Package, Requirement
+from upgradeorder.model import Package
 from upgradeorder.read.composer import is_platform, release
 from upgradeorder.read.values import ReadError, items, table, text
 from upgradeorder.registry.web import Web, WebError
@@ -41,8 +41,8 @@ class Packagist:
             raise WebError(f"the answer about {name} {error}") from error
         return package
 
-    def requirements(self, package: Package, version: str) -> tuple[Requirement, ...]:
-        return package.releases[version].requirements
+    def complete(self, package: Package, versions: list[str]) -> list[str]:
+        return [version for version in versions if version in package.releases]
 
 
 def expanded(versions: list[object]) -> list[Mapping[str, object]]:

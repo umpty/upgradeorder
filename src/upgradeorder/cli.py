@@ -17,6 +17,7 @@ from upgradeorder.plan import Options, Plan, Planner, WishError
 from upgradeorder.read.values import ReadError
 from upgradeorder.registry.npm import NpmRegistry
 from upgradeorder.registry.packagist import Packagist
+from upgradeorder.registry.pypi import PyPI
 from upgradeorder.registry.web import Web, WebError, is_safe
 from upgradeorder.report import Answer, document
 from upgradeorder.rules import RULES
@@ -32,9 +33,10 @@ CODES = (
 )
 
 
-REGISTRIES: dict[str, type[Packagist | NpmRegistry]] = {
+REGISTRIES: dict[str, type[Packagist | NpmRegistry | PyPI]] = {
     "composer": Packagist,
     "npm": NpmRegistry,
+    "python": PyPI,
 }
 
 

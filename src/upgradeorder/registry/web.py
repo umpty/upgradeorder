@@ -82,6 +82,7 @@ class Web:
                     raise WebError(f"the answer is larger than {LARGEST // 1024 // 1024} MB")
                 return parse_json(content)
             except urllib.error.HTTPError as error:
+                error.close()
                 if error.code in NOT_THERE:
                     return None
                 problem = f"it answered {error.code}"
