@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import yaml
 
@@ -9,6 +10,7 @@ from upgradeorder.read.values import ReadError, items, table, texts
 
 FILE = "pnpm-workspace.yaml"
 CATALOG = "catalog:"
+LARGEST = 512 * 1024
 
 
 @dataclass(frozen=True)
@@ -33,8 +35,11 @@ def parse(content: bytes) -> Workspace:
     return Workspace(tuple(members), catalogs, bool(values.get("overrides")))
 
 
+@lru_cache(maxsize=32)
 def parse_yaml(content: bytes) -> Mapping[str, object]:
     """Every value stays text, and nothing in the file can make an object of another kind."""
+    if len(content) > LARGEST:
+        raise ReadError(f"is larger than {LARGEST // 1024} KB")
     try:
         values = yaml.load(content.decode("utf-8-sig"), Loader=yaml.BaseLoader)  # noqa: S506
     except UnicodeDecodeError as error:

@@ -3,11 +3,10 @@
 import ast
 import re
 import tomllib
-from collections.abc import Container, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from configparser import ConfigParser
 from configparser import Error as ConfigError
 from dataclasses import replace
-from pathlib import PurePosixPath
 
 from packaging.requirements import InvalidRequirement
 from packaging.requirements import Requirement as Written
@@ -21,18 +20,18 @@ from upgradeorder.model import (
     Requirement,
     without_extra,
 )
+from upgradeorder.read import lists
 from upgradeorder.read.values import NothingHereError, ReadError, items, table, text
 from upgradeorder.rules.base import RuleError
 from upgradeorder.rules.python import PythonRules, parse_marker
 
 ECOSYSTEM = "python"
 RULES = PythonRules()
-REQUIREMENTS = "requirements.txt"
+REQUIREMENTS = lists.MAIN
 SETUP_NEEDS = {"install_requires", "extras_require", "python_requires", "requires"}
 HARMLESS = re.compile(
-    r"-e\s+\.(?:\[[^]]*\])?/?$|(?:-i|-f|--(?:extra-)?index-url|--find-links|--trusted-host"
+    r"(?:(?:-e|--editable)[\s=]+)?(?:file:)?\./?(?:\[[^]]*\])?/?$|(?:--trusted-host"
     r"|--no-index|--no-binary|--only-binary|--prefer-binary|--require-hashes|--use-feature)\b"
-    r"|-e\s+file:\.$|\.$"
 )
 OPTIONS = re.compile(r"\s--(?:hash|config-settings|global-option)[=\s].*")
 
@@ -264,32 +263,23 @@ def setting_lines(value: str) -> list[str]:
 
 
 def parse_requirements(
-    content: bytes, file: str = "requirements.txt", beside: Container[str] = ()
+    content: bytes, file: str = REQUIREMENTS, kind: Kind = Kind.NEEDS, *, only_limits: bool = False
 ) -> Manifest:
-    """A list for pip. Other lists are read when they are beside it, and else named."""
-    try:
-        lines = re.sub(r"\\\r?\n", " ", content.decode("utf-8-sig")).splitlines()
-    except UnicodeDecodeError as error:
-        raise ReadError("is not UTF-8") from error
+    """A list for pip. The lists that it refers to are read beside it."""
     found = Collected()
-    for raw in lines:
-        line = re.sub(r"(^|\s)#.*$", "", raw).strip()
-        if not line:
+    where = "" if file == REQUIREMENTS else file
+    for line in lists.lines_of(content):
+        if HARMLESS.match(line) or lists.INDEX.match(line) or lists.REFERENCE.match(line):
             continue
-        if HARMLESS.match(line):
-            continue
-        if other := re.match(r"(?:-r|--requirement)[=\s]*(\S+)", line):
-            asked = PurePosixPath(file).parent / other[1]
-            if asked.as_posix() in beside:
-                continue
         if line.startswith("-"):
             found.doubts.append(f"{file} has the line {line}, which was not followed")
             continue
         if re.match(r"[.~/\\]|\w+://|git\+", line):
             found.doubts.append(f"it takes a package from {line}, which is not a version")
             continue
-        kind, where = (Kind.NEEDS, "") if file == REQUIREMENTS else (Kind.DEVELOPMENT, file)
         found.add(OPTIONS.sub("", line), kind, file=where)
+    if only_limits:
+        found.requirements = [replace(one, optional=True) for one in found.requirements]
     return found.manifest(REQUIREMENTS, None, "")
 
 

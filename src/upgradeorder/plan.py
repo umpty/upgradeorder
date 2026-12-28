@@ -66,6 +66,7 @@ class Move:
     lowest_runtime: str | None = None
     refused_there: bool = False
     unfinished: tuple[tuple[str, str], ...] = ()
+    shared: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -326,8 +327,35 @@ class Planner:
         self.explain(list(waiting))
         if self.rules.nested:
             self.look_back()
+            self.name_shared_lines()
         self.plan.left_alone = tuple(name for name in self.plan.left_alone if name in self.used())
         return self.plan
+
+    def name_shared_lines(self) -> None:
+        """A line in a catalog changes for every member, also for the ones that cannot go yet."""
+        later = {self.key(one.repository) for one in self.plan.blocked}
+        later |= {self.key(one.repository) for one in self.plan.unsure}
+        for place in reversed(range(len(self.plan.waves))):
+            wave = self.plan.waves[place]
+            self.plan.waves[place] = tuple(
+                replace(move, shared=self.sharing(move, later)) for move in wave
+            )
+            later |= {self.key(move.repository) for move in wave}
+
+    def sharing(self, move: Move, others: set[str]) -> tuple[tuple[str, str], ...]:
+        lines = {
+            (edit.requirement.name, edit.requirement.constraint, edit.requirement.file)
+            for edit in move.edits
+            if edit.requirement.file == CATALOG_FILE
+        }
+        return tuple(
+            (self.repositories[other].name, CATALOG_FILE)
+            for other in sorted(others - {self.key(move.repository)})
+            if self.repositories[other].catalog == move.repository.catalog
+            and any(
+                (one.name, one.constraint, one.file) in lines for one in self.requirements[other]
+            )
+        )
 
     def look_back(self) -> None:
         """npm does not search, so a release of our own can get in the way of a repository that
@@ -394,7 +422,11 @@ class Planner:
         if self.rules.runtime in self.goal.targets:
             return True
         reached = {name}
-        waiting = [requirement.name for requirement in self.requirements[name]]
+        waiting = [
+            requirement.name
+            for requirement in self.requirements[name]
+            if self.rules.nested or not requirement.optional
+        ]
         while waiting:
             if (one := waiting.pop()) in reached:
                 continue
@@ -780,7 +812,11 @@ class Planner:
 
     def explain(self, names: list[str]) -> None:
         """Parts what is left into what is not known and what is certainly in the way."""
-        unsure = self.supporting(names, guess=True)
+        unsure = self.supporting(names)
+        before = self.released
+        self.released |= unsure.keys()
+        unsure |= self.supporting([name for name in names if name not in unsure], guess=True)
+        self.released = before
         for name, result in unsure.items():
             self.plan.unsure.append(self.move(name, result, unsure=True))
         held = [name for name in names if name not in unsure]

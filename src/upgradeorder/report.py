@@ -21,9 +21,22 @@ class Answer:
     problems: tuple[Problem, ...]
     repositories: tuple[Repository, ...]
     missing: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    kept: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
     def why_unknown(self, ecosystem: str, name: str) -> str | None:
         return self.missing.get(ecosystem, {}).get(without_extra(name))
+
+    @property
+    def include(self) -> tuple[str, ...]:
+        """The names that were kept here and of which too little is known for an answer."""
+        found = {
+            without_extra(name)
+            for plan in self.plans
+            for move in plan.unsure
+            for name in move.guessed
+            if without_extra(name) in self.kept.get(plan.ecosystem, {})
+        }
+        return tuple(sorted(found))
 
     @property
     def is_complete(self) -> bool:
@@ -36,6 +49,7 @@ def document(answer: Answer) -> dict[str, object]:
         "wishes": list(answer.wishes),
         "packagesFrom": answer.date,
         "complete": answer.is_complete,
+        "include": cleaned(answer.include),
         "plans": [plan_document(plan, answer) for plan in answer.plans],
         "notRead": [
             {"path": clean(problem.where), "reason": clean(problem.what)}
@@ -97,6 +111,7 @@ def move_document(move: Move) -> dict[str, object]:
         ],
         "release": move.release,
         "alreadyInFiles": move.unreleased,
+        "sameLineAs": sorted({clean(name) for name, _ in move.shared}),
         "togetherWith": cleaned(move.together),
         "needsReleaseOf": cleaned(move.uses),
         "runtime": move.runtime,

@@ -61,11 +61,20 @@ class PyPI:
 
 
 def without_old_trials(versions: list[str]) -> list[str]:
-    """The versions in order. Of the unfinished ones only the last that nothing came after."""
+    """The versions in order. Of the unfinished ones the last that nothing finished came of."""
     ordered = RULES.ordered(versions)
+    finished = {minor(one) for one in ordered if RULES.stability(one)}
     last = max((place for place, one in enumerate(ordered) if RULES.stability(one)), default=-1)
-    finished = [one for one in ordered[: last + 1] if RULES.stability(one)]
-    return finished + ordered[last + 1 :][-MOST_TRIALS:]
+    trials: dict[tuple[str, ...], list[str]] = {}
+    for place, one in enumerate(ordered):
+        if not RULES.stability(one) and (place > last or minor(one) not in finished):
+            trials.setdefault(minor(one) if place < last else (), []).append(one)
+    kept = {one for some in trials.values() for one in some[-MOST_TRIALS:]}
+    return [one for one in ordered if RULES.stability(one) or one in kept]
+
+
+def minor(version: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"\d+", version.rsplit("!", maxsplit=1)[-1])[:2])
 
 
 def pythons(files: list[object]) -> dict[str, object]:

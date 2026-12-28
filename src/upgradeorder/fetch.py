@@ -17,7 +17,7 @@ from upgradeorder.model import (
     newest,
     without_extra,
 )
-from upgradeorder.read.sources import EVERYTHING, host
+from upgradeorder.read.sources import EVERYTHING, OWN_NAMES, covers, host
 from upgradeorder.registry.web import WebError
 from upgradeorder.rules.base import RuleError, Rules
 
@@ -26,6 +26,7 @@ MOST_PACKAGES = 20_000
 NOT_THERE = "not there"
 NO_RELEASES = "without releases"
 ELSEWHERE = "declared to come from "
+EXCLUDED = "excluded"
 SAME_OWNER = "same owner as a repository here"
 
 
@@ -55,6 +56,10 @@ class Names:
 
     asked: list[str] = field(default_factory=list)
     kept: dict[str, str] = field(default_factory=dict)
+    beside: dict[str, str] = field(default_factory=dict)
+
+    def can_be_asked(self) -> dict[str, str]:
+        return {name: why for name, why in self.kept.items() if why != EXCLUDED}
 
 
 def owner(name: str) -> str | None:
@@ -75,47 +80,59 @@ def choose_names(
     owners = {owner(name) for name in local} - {None}
     names = Names()
     wanted = {without_extra(need.name) for need in own_needs(mine, rules)}
-    elsewhere = places_of(mine, registry, rules)
+    elsewhere, names.beside = places_of(mine, registry, rules)
     for name in sorted(wanted - local):
         if not registry.is_askable(name):
             continue
         if any(fnmatchcase(name, pattern) for pattern in exclude):
-            names.kept[name] = "excluded"
+            names.kept[name] = EXCLUDED
         elif owner(name) in owners and not any(fnmatchcase(name, one) for one in include):
             names.kept[name] = SAME_OWNER
         elif name in elsewhere and not any(fnmatchcase(name, one) for one in include):
-            names.kept[name] = f"{ELSEWHERE}{elsewhere[name]}"
+            names.kept[name] = elsewhere[name]
         else:
             names.asked.append(name)
     return names
 
 
-def places_of(mine: list[Repository], registry: Registry, rules: Rules) -> dict[str, str]:
-    """The names that a repository takes from another place than this registry.
+def places_of(
+    mine: list[Repository], registry: Registry, rules: Rules
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The names that a repository takes from another place than this registry, and why.
 
     A place for certain names counts for everybody. One that can have anything counts for the
-    repository that says so, unless another repository asks the registry for the same name.
+    repository that says so, unless another repository asks the registry for the same name. A file
+    that was not understood counts for all names of its repository. Then the names that are used
+    next to a place of which the names are known.
     """
     here = host(registry.address)
     wanted = {without_extra(need.name) for need in own_needs(mine, rules)}
     certain: dict[str, str] = {}
     anything: dict[str, str] = {}
     ordinary: set[str] = set()
+    beside: dict[str, str] = {}
     for one in mine:
-        places = [source for source in one.manifest.sources if host(source.address) != here]
+        troubles = [source.trouble for source in one.manifest.sources if source.trouble]
+        places = [
+            source
+            for source in one.manifest.sources
+            if not source.trouble and host(source.address) != here
+        ]
         broad = next((source.address for source in places if source.names == EVERYTHING), None)
         names = {without_extra(need.name) for need in own_needs([one], rules)}
-        if broad is None:
+        if troubles:
+            certain |= dict.fromkeys(names, troubles[0])
+        elif broad is None:
             ordinary |= names
         else:
-            anything |= dict.fromkeys(names, broad)
+            anything |= dict.fromkeys(names, f"{ELSEWHERE}{broad}")
         for source in places:
+            if host(source.address) in OWN_NAMES:
+                beside |= dict.fromkeys(names, source.address)
             if source.names != EVERYTHING:
-                fitting = {
-                    name for name in wanted if any(fnmatchcase(name, part) for part in source.names)
-                }
-                certain |= dict.fromkeys(fitting, source.address)
-    return {name: place for name, place in anything.items() if name not in ordinary} | certain
+                fitting = {name for name in wanted if covers(source.names, name)}
+                certain |= dict.fromkeys(fitting, f"{ELSEWHERE}{source.address}")
+    return {name: why for name, why in anything.items() if name not in ordinary} | certain, beside
 
 
 @dataclass(frozen=True)

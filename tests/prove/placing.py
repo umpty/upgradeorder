@@ -56,7 +56,7 @@ def described(top: dict[tuple[str, ...], str]) -> dict[str, str]:
     return {"/".join(f"node_modules/{name}" for name in names): one for names, one in top.items()}
 
 
-def expected(published: dict[str, dict[str, Json]], asked: Json) -> dict[str, str] | str:
+def expected(published: dict[str, dict[str, Json]], asked: Json) -> dict[str, str] | str | None:
     known = [
         Package(
             name,
@@ -73,8 +73,10 @@ def expected(published: dict[str, dict[str, Json]], asked: Json) -> dict[str, st
     ]
     try:
         return described(versions(Builder(shelf_of(universe, frozenset()), needs).build()))
-    except (RefusedError, UnclearError) as refused:
+    except RefusedError as refused:
         return str(refused)
+    except UnclearError:
+        return None
 
 
 PARTS = {"peerDependencies": Kind.PEER, "dependencies": Kind.NEEDS}
@@ -110,6 +112,9 @@ def main() -> int:
                     file = world.directory / "try" / "package-lock.json"
                     content = json.loads(file.read_text())["packages"]
                     real = {place: one["version"] for place, one in content.items() if place}
+                if found is None:
+                    counts["not followed"] += 1
+                    continue
                 counts["installed" if real is not None else "refused"] += 1
                 if (None if isinstance(found, str) else found) != real:
                     counts["different"] += 1

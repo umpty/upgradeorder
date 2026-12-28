@@ -18,11 +18,18 @@ class NothingHereError(ReadError):
         super().__init__("says nothing about dependencies")
 
 
+def is_there(path: Path) -> bool:
+    """Also a link that leads nowhere is there."""
+    return path.is_symlink() or path.exists()
+
+
 def read_file(path: Path) -> bytes:
     """Reads a regular file. Links are not followed: they can lead out of the repository."""
     try:
         if path.is_symlink():
             raise ReadError("is a symbolic link")
+        if not path.exists():
+            raise ReadError("is not there")
         if not path.is_file():
             raise ReadError("is not a regular file")
         if path.stat().st_size > LARGEST_FILE:

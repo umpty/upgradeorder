@@ -166,8 +166,8 @@ def test_reads_a_list_for_pip(django: Work) -> None:
         "other", f"{lines}-r more.txt\ngit+https://example.invalid/x\n", file="requirements.txt"
     )
     doubts = plan(django)["notCertain"][0]["doubts"]
-    assert "-r more.txt, which was not followed" in doubts[0]
-    assert "it takes a package from git+https" in doubts[1]
+    assert "more.txt is not there" in doubts
+    assert any("it takes a package from git+https" in one for one in doubts)
 
 
 def test_reads_the_settings_of_setuptools(django: Work) -> None:
@@ -288,3 +288,11 @@ def test_a_release_can_be_asked_for_with_an_extra(django: Work) -> None:
         ["acme-ui"],
         ["acme-app"],
     ]
+
+
+def test_only_an_unfinished_version_is_in_range_and_uv_takes_it(django: Work) -> None:
+    django.python_package("b", {"1.0.0b1": {}, "2.0.0": {}})
+    django.python("acme-r1", project("acme-r1", "django>=4.2,<5", "b==1.*"))
+    found = plan(django)
+    assert list(steps(found)) == ["acme-r1"]
+    assert found["heldBack"] == []

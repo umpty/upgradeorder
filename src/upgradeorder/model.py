@@ -51,10 +51,14 @@ class Release:
 
 @dataclass(frozen=True)
 class Source:
-    """Another place than the registry, and the names or patterns that come from there."""
+    """Another place than the registry, and the names or patterns that come from there.
+
+    With a trouble the place is not known, because of a file that was not understood.
+    """
 
     names: tuple[str, ...]
     address: str
+    trouble: str = ""
 
 
 @dataclass(frozen=True)
@@ -89,6 +93,7 @@ class Repository:
     changed: int | None = None
     notes: tuple[str, ...] = ()
     workspace: Path | None = None
+    catalog: Path | None = None
 
 
 @dataclass(frozen=True)

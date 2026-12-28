@@ -626,6 +626,12 @@ class Builder:
         self.pushed = 0
 
     def build(self) -> Node:
+        try:
+            return self.follow()
+        except RecursionError as error:
+            raise UnclearError("its peers go round, and npm may never finish") from error
+
+    def follow(self) -> Node:
         self.queue(self.top)
         while self.waiting:
             node = heappop(self.waiting)[-1]

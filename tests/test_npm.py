@@ -425,3 +425,19 @@ def test_packages_that_contradict_each_other_at_the_top_are_refused(frame: Work)
     frame.npm("@acme/form", {"dependencies": {"a": "*", "hooks": "*"}})
     found = plan(frame)
     assert [one["repository"] for one in found["heldBack"]] == ["@acme/form"]
+
+
+def test_a_set_that_npm_refuses_is_not_called_ready(work: Work) -> None:
+    """The peer of d on core 3 is optional, and npm still stops at it, with b asking for core 2."""
+    work.npm_package("core", {"2.0.0": {}, "3.0.0": {}})
+    work.npm_package("b", {"1.0.0": {"peerDependencies": {"core": "^2.0.0"}}})
+    optional = {
+        "peerDependencies": {"core": "3.x"},
+        "peerDependenciesMeta": {"core": {"optional": True}},
+    }
+    work.npm_package("d", {"3.0.0": optional})
+    needs = {"core": ">=2.0.0", "b": "^1.0.0", "d": ">=1.0.0"}
+    work.npm_package("r0", {"1.0.0": {"dependencies": needs}})
+    work.npm("@acme/app", {"dependencies": {"core": "^2.0.0", "r0": "^1.0.0"}})
+    found = plan(work, to="core:^3.0.0")
+    assert "@acme/app" not in steps(found)

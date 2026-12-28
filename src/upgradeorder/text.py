@@ -1,10 +1,8 @@
 """Writes plans for people."""
 
-import shlex
 from collections.abc import Iterable, Iterator
 
 from upgradeorder.clean import clean
-from upgradeorder.fetch import ELSEWHERE, SAME_OWNER
 from upgradeorder.model import BESIDE, without_extra
 from upgradeorder.plan import Blocked, Move, Plan
 from upgradeorder.reasons import Reason, reasons
@@ -83,6 +81,8 @@ def work(move: Move, plan: Plan) -> Iterator[str]:
         yield f"release {move.release}"
     elif not move.edits:
         yield "nothing to change"
+    for name, file in move.shared:
+        yield f"{clean(name)} uses the same line in {clean(file)} and is not ready"
     if move.together:
         yield f"at the same time as {listed(move.together)}, they need each other"
     if move.uses:
@@ -146,10 +146,7 @@ def unsure_lines(move: Move, plan: Plan, answer: Answer) -> Iterator[str]:
     for name in move.guessed:
         reasons_for.setdefault(answer.why_unknown(plan.ecosystem, name), []).append(name)
     for why, names in reasons_for.items():
-        options = " ".join(f"--include {shlex.quote(name)}" for name in names)
-        hint = f". Ask for it with: fetch {options}"
-        kept = why is not None and (why == SAME_OWNER or why.startswith(ELSEWHERE))
-        ending = f": {clean(why)}{clean(hint) if kept else ''}" if why else ""
+        ending = f": {clean(why)}" if why else ""
         yield f"not enough is known about {listed(names)}{ending}"
     yield from map(clean, move.doubts)
     if move.locked:

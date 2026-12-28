@@ -18,11 +18,17 @@ LARGEST = 512 * 1024 * 1024
 
 @dataclass
 class Known:
-    """Packages by package manager. The ones that a registry does not have are missing."""
+    """Packages by package manager. The ones that a registry does not have are missing.
+
+    The kept ones were not asked about because they can be private. The options are the ones with
+    which the same question can be asked again.
+    """
 
     date: str
     packages: dict[str, dict[str, Package]] = field(default_factory=dict)
     missing: dict[str, dict[str, str]] = field(default_factory=dict)
+    kept: dict[str, dict[str, str]] = field(default_factory=dict)
+    options: list[str] = field(default_factory=list)
 
 
 def default_file(environment: Mapping[str, str]) -> Path:
@@ -114,6 +120,8 @@ def save(known: Known, file: Path) -> None:
             for ecosystem, packages in known.packages.items()
         },
         "missing": known.missing,
+        "kept": known.kept,
+        "options": known.options,
     }
     file.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=file.parent, prefix=f".{file.name}-")
@@ -143,6 +151,8 @@ def load(file: Path) -> Known:
         known.packages[ecosystem] = {
             name: unpacked(name, table(packages, name)) for name in packages
         }
-    for ecosystem in table(values, "missing"):
-        known.missing[ecosystem] = texts(table(values, "missing"), ecosystem)
+    for part, found in (("missing", known.missing), ("kept", known.kept)):
+        for ecosystem in table(values, part):
+            found[ecosystem] = texts(table(values, part), ecosystem)
+    known.options = [one for one in items(values, "options") if isinstance(one, str)]
     return known
