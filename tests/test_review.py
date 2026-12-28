@@ -280,7 +280,15 @@ def test_a_member_with_a_line_break_in_its_name(frame: Work) -> None:
 def asked(work: Work, *arguments: str) -> tuple[set[str], str]:
     result = work.run("fetch", work.top, "--dry-run", *arguments)
     head = result.stdout.split("names are not sent")[0]
-    return {line.strip() for line in head.splitlines() if line.startswith("  ")}, result.stdout
+    found: set[str] = set()
+    for line in head.splitlines():
+        if line.startswith("  ") and not line.startswith("  leave an owner out"):
+            who, _, rest = line.strip().partition(": ")
+            owner = who.rpartition(" (")[0]
+            found |= {
+                f"{owner}/{one}" if owner != "no owner" else one for one in rest.split(", ") if one
+            }
+    return found, result.stdout
 
 
 def test_names_from_a_declared_index_stay_here(work: Work) -> None:

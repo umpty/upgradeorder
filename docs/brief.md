@@ -82,11 +82,11 @@ Measured on a Linux worker of GitHub on 2026-12-27: 142 ms, 7.0 s and 62 MB.
 ## Choices
 
 - **A complete search.** Version constraints with ranges, conflicts and replacements cannot be answered by looking at one edge at a time. The solver learns from every dead end, so "held back" is a proof and not the end of patience. When it needs too many steps it says "not certain".
-- **Adding a release never takes a possibility away** for Composer and Python, so letting every repository go as soon as it can gives the shortest order, and no other order has to be tried. npm takes the newest version without searching, so there a release can get in the way of a repository that nobody changes. Those are tried again after the last wave and named.
+- **A release can take a possibility away.** For Composer and Python a wider range keeps the old version possible. For npm the newest version wins without searching, so a release with a narrow peer range can break a repository that is not ready. The plan installs again after each wave every repository that has not gone yet or is held back, as it is, and every step after the last wave. A repository that is broken by a release goes later than the repository that breaks it, or the release is not certain, or the repository is named with the release.
 - **For npm the tree is built the way npm does it**: by depth and then by name, each copy as high as it can go. The combinations at the top are searched, and what is below follows from them. When a proof depends on that order, the answer is "not certain" and not "held back".
 - **A doubt is never dropped.** What a reader cannot use becomes a doubt of the repository, and a repository with a doubt is "not certain", whatever the wish. A release that was only understood in part counts as not known for everybody who uses it.
 - **YAML is read with a library.** The files of pnpm and Yarn decide which names are private and which versions count, so a reader of our own that knows half of YAML would be a risk. Its loader makes nothing but text, lists and maps.
-- **Widening before moving.** The advice is always to allow the new version beside the old one. Such a release breaks nothing, so the repositories that are not ready keep working.
+- **Widening before moving.** The advice is always to allow the new version beside the old one. Such a release is meant to break nothing, and the proof installs the repositories that are not ready again after every wave to see whether that is true.
 - **The number of the next release is an assumption**: the next minor version, or the next patch version before 1.0. It is printed, because the plan depends on it.
 
 ## Deviations
@@ -95,7 +95,7 @@ None from the blueprint.
 
 ## Done
 
-- Random plans for each package manager are followed by the real one: every step installs (npm: 2,218 random steps, none refused), every waiting step fails before its turn, everything held back cannot be installed with any change of its own. A step can be one wave later than needed, with a change that is not named: the proof counts those and does not fail on them.
+- Random plans for each package manager are followed by the real one: every step installs (npm: 2,218 random steps, none refused), everything held back cannot be installed with any change of its own, and after every wave the repositories that have not gone yet, and after the last wave every step, still install. A waiting step may be one wave later than needed, with a change that is not named; the proof fails when that is more than 3 percent of the waiting steps.
 - The rules for versions agree with the real libraries on a million random pairs.
 - The order for a public family of packages is checked with the real package manager.
 - Nothing runs from a hostile clone, on Linux and macOS.

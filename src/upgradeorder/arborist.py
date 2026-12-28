@@ -46,6 +46,8 @@ class RefusedError(Exception):
         self.package, self.version = edge.source.package, edge.source.version
         brings = entry.source.package if entry else ""
         self.through = brings if brings != self.package else ""
+        self.edge = edge
+        self.others: list[tuple[str, str, str]] = []
 
 
 class UnclearError(Exception):
@@ -628,8 +630,24 @@ class Builder:
     def build(self) -> Node:
         try:
             return self.follow()
+        except RefusedError as error:
+            error.others = self.counterparts(error)
+            raise
         except RecursionError as error:
             raise UnclearError("its peers go round, and npm may never finish") from error
+
+    def counterparts(self, error: RefusedError) -> list[tuple[str, str, str]]:
+        """What else in the tree asks for the same package, with the version that it found."""
+        return [
+            (edge.source.package, edge.source.version, edge.need.constraint)
+            for node in self.top.family()
+            for edge in node.edges_out.values()
+            if edge.name == error.edge.name
+            and edge.source.package != error.package
+            and edge.to
+            and not edge.need.optional
+            and not edge.source.is_top
+        ]
 
     def follow(self) -> Node:
         self.queue(self.top)

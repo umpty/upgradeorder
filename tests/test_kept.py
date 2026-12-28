@@ -315,3 +315,23 @@ def test_a_member_pattern_that_leaves_the_repository_on_any_system_is_named(
     (work.npm("app", NPM) / pnpm.FILE).write_text(f"packages:\n  - '{pattern}'\n")
     result = work.run("fetch", work.top, "--dry-run")
     assert "has a member outside it" in result.stdout + result.stderr
+
+
+def test_the_names_are_listed_by_owner_with_a_count_and_the_smallest_first(
+    work: Work, registry: Registry
+) -> None:
+    many = {f"symfony/p{number}": "^1.0" for number in range(8)}
+    work.composer("acme/app", {**many, "globex/payroll": "^1.0", "other/a": "^1", "other/b": "^1"})
+    _, output, _ = fetch(work, registry, "--dry-run")
+    lines = [line for line in output.splitlines() if line.startswith("  ")]
+    assert lines[:3] == ["  globex (1): payroll", "  other (2): a, b", "  symfony (8)"]
+    assert any("--exclude" in line for line in lines)
+    assert "symfony/p1" not in output
+
+
+def test_the_command_to_copy_says_to_leave_out_what_is_private(
+    work: Work, registry: Registry
+) -> None:
+    work.composer("acme/app", {"fw/core": "^7.0"}, repositories=private("https://satis.invalid"))
+    _, output, _ = fetch(work, registry, "--dry-run")
+    assert "leave out what is private" in output

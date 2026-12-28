@@ -71,6 +71,9 @@ class World(Protocol):
         """Stops what the world started."""
 
 
+LATEST = 0.03
+
+
 def make_plan(directory: Path, options: list[str]) -> Json:
     command = [sys.executable, "-m", "upgradeorder", "plan", *options, "--json"]
     result = quiet(command, directory)
@@ -86,6 +89,7 @@ class Follower:
         self.counts = counts
         self.wrong: list[str] = []
         self.later: list[str] = []
+        self.broken: list[str] = []
         self.released: Published = {}
         self.before: Published = {}
 
@@ -99,13 +103,18 @@ class Follower:
             }
             for one in steps:
                 self.check_step(one, number, fresh)
+                self.check_unchanged(one["repository"], number, self.released | fresh)
             self.before = dict(self.released)
             self.released |= fresh
+        for wave in plan["waves"]:
+            for one in wave["repositories"]:
+                self.check_after_everything(one)
         for one in plan["heldBack"]:
             if one["onlyAfterTheseReleases"]:
                 self.check_later(one)
                 continue
             self.counts["held back"] += 1
+            self.check_unchanged(one["repository"], 0, self.released)
             if self.can_go(one, self.released):
                 self.wrong.append(f"{one['repository']} is not held back")
         for one in plan["notAffected"]:
@@ -114,6 +123,22 @@ class Follower:
             if self.stays(name, {}) and not self.stays(name, self.released):
                 self.wrong.append(f"{one['repository']} is affected")
         self.counts["not certain"] += len(plan["notCertain"])
+
+    def check_unchanged(self, name: str, wave: int, released: Published) -> None:
+        """What is not ready yet keeps installing, whatever of the plan is released before it."""
+        others = {other: versions for other, versions in released.items() if other != name}
+        self.counts["unchanged"] += 1
+        if self.stays(name, {}) and not self.stays(name, others):
+            where = f"in wave {wave}" if wave else "held back"
+            self.broken.append(f"{name} ({where}) does not install as it is after the releases")
+
+    def check_after_everything(self, step: Json) -> None:
+        """What was advised still installs once everything of the plan is released."""
+        name = step["repository"]
+        self.counts["again"] += 1
+        said = self.world.refusal(name, self.after(step, step["changes"]), self.released, step)
+        if said:
+            self.broken.append(f"{name} cannot be installed after the last wave: {said}")
 
     def check_later(self, one: Json) -> None:
         """It works today, not after the releases, and then again with the versions of the plan."""
@@ -205,8 +230,15 @@ def main(make: Callable[[int, Path], World], cases: int = 0) -> int:
         for line in follower.later:
             counts["later than needed"] += 1
             print(f"world {seed}: {line}, with a change that is not named", flush=True)
+        for line in follower.broken:
+            counts["broken"] += 1
+            failures += 1
+            print(f"world {seed}: {line}", flush=True)
         for line in follower.wrong:
             failures += 1
             print(f"world {seed}: {line}", flush=True)
     print(len(seeds), "worlds", dict(counts), failures, "wrong")
-    return 1 if failures else 0
+    too_late = counts["later than needed"] > LATEST * counts["waited"]
+    if too_late:
+        print(f"more than {LATEST:.0%} of the waiting steps could have gone earlier", flush=True)
+    return 1 if failures or too_late else 0
