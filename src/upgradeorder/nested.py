@@ -190,7 +190,8 @@ class Tree:
 
     def is_still_there(self, node: Node) -> bool:
         """Another version can have taken its place since."""
-        return node.place[-1].copies[node.name].version == node.release.version
+        there = node.place[-1].copies.get(node.name)
+        return there is not None and there.version == node.release.version
 
     def look_again(self, node: Node) -> None:
         """What came later can be in sight of a package that it does not go with."""
@@ -576,7 +577,27 @@ def refusal(tree: Tree, problem: Problem, several: dict[str, int]) -> Rule:
     fact = problem.fact
     if not problem.certain:
         fact = replace(fact, package=problem.source, versions=tree.chosen[problem.source])
-    return Rule(tuple(sorted(terms.items())), replace(fact, by_order=by_order))
+    rule = Rule(tuple(sorted(terms.items())), replace(fact, by_order=by_order))
+    if other := counterpart(tree, fact):
+        return Rule(rule.terms, None, causes=(rule, Rule(rule.terms, other)))
+    return rule
+
+
+def counterpart(tree: Tree, fact: Fact) -> Fact | None:
+    """Another package of the tree that asks for what cannot go with what this one asks for."""
+    if fact.relation != Relation.NEEDS or not fact.package:
+        return None
+    universe = tree.universe
+    wanted = universe.mask(fact.needs, fact.constraint)
+    for name, version in sorted(tree.findings.versions):
+        release = universe.entries[name].releases.get(version)
+        if name == fact.package or release is None:
+            continue
+        for need in release.requirements:
+            asks = need.name == fact.needs and not need.optional and need.kind != Kind.ENGINE
+            if asks and not universe.mask(need.name, need.constraint) & wanted:
+                return Fact(name, version, need.name, need.constraint)
+    return None
 
 
 def matching(universe: Universe, name: str, constraint: str) -> int:

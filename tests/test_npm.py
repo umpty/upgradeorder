@@ -285,9 +285,9 @@ def test_peers_are_worked_out_without_what_is_at_the_top(frame: Work) -> None:
     frame.npm_package("form", {"1.0.0": {"dependencies": {"icons": "~2.0.0"}}})
     frame.npm("@acme/shop", {"dependencies": {**CORE, "chart": "1.0.0", "form": "^1.0.0"}})
     held = plan(frame)["heldBack"][0]
-    assert [(one["package"], one["other"], one["through"]) for one in held["reasons"]] == [
-        ("chart", "icons", ["form"])
-    ]
+    given = [(one["package"], one["other"], one["through"]) for one in held["reasons"]]
+    assert ("chart", "icons", ["form"]) in given
+    assert given[0][:2] == ("form", "icons")
 
 
 def test_an_optional_peer_does_not_stop_a_set(frame: Work) -> None:
@@ -350,7 +350,8 @@ def test_an_optional_peer_is_in_the_way_of_what_cannot_go_up(frame: Work) -> Non
     frame.npm_package("ui", {"1.0.0": {"dependencies": {**CORE, "icons": "^2.0.0"}}})
     needs = {**CORE, "ui": "^1.0.0", "icons": "^3.0.0"}
     frame.npm("@acme/shop", {"dependencies": needs})
-    assert plan(frame)["heldBack"][0]["reasons"][0]["through"] == ["ui"]
+    reasons = plan(frame)["heldBack"][0]["reasons"]
+    assert ["ui"] in [one["through"] for one in reasons]
 
 
 def test_a_fitting_copy_goes_beside_an_optional_peer(frame: Work) -> None:
@@ -441,3 +442,54 @@ def test_a_set_that_npm_refuses_is_not_called_ready(work: Work) -> None:
     work.npm("@acme/app", {"dependencies": {"core": "^2.0.0", "r0": "^1.0.0"}})
     found = plan(work, to="core:^3.0.0")
     assert "@acme/app" not in steps(found)
+    asked = {
+        (one["package"], one["version"], one["constraint"])
+        for one in found["heldBack"][0]["reasons"]
+    }
+    assert {("d", "3.0.0", "3.x"), ("b", "1.0.0", "^2.0.0")} <= asked
+
+
+def line_world(work: Work, low: str, high: str, *, old: bool) -> None:
+    """Three repositories in a straight line, with peers that name only the older versions."""
+    work.npm_package(
+        "core", {f"{low}.0.0": {}, f"{low}.1.0": {}, f"{high}.0.0": {}, f"{high}.1.0": {}}
+    )
+    work.npm_package(
+        "d",
+        {
+            "1.0.0": {"peerDependencies": {"core": f"~{low}.0.0"}},
+            "2.0.0": {"peerDependencies": {"core": f"{high}.x"}},
+        },
+    )
+    work.npm_package("old", {"1.0.0": {"peerDependencies": {"core": f"^{low}.0.0"}}})
+    core, d = {"core": f"^{low}.0.0", "d": "^1.0.0"}, {"d": "^1.0.0"}
+    work.npm("@acme/r2", {"dependencies": {**core, "@acme/r3": "^1.0.0"}}, "v1.0.0")
+    third = {"dependencies": {**core, "@acme/r4": ">=1.0.0"}}
+    if old:
+        third["devDependencies"] = {"old": "1.x"}
+    work.npm("@acme/r3", third, "v1.0.0")
+    work.npm(
+        "@acme/r4",
+        {
+            "dependencies": d,
+            "peerDependencies": {"core": f"~{low}.0.0"},
+            "devDependencies": {"core": f"^{low}.0.0"},
+        },
+        "v1.0.0",
+    )
+
+
+def test_a_release_that_breaks_what_is_not_ready_waits_for_it(work: Work) -> None:
+    line_world(work, "18", "19", old=False)
+    found = plan(work, to="core:^19.0.0")
+    order = [[one["repository"] for one in wave["repositories"]] for wave in found["waves"]]
+    assert order == [["@acme/r2"], ["@acme/r4"], ["@acme/r3"]]
+    assert steps(found)["@acme/r4"]["goesAfterBecause"] == ["@acme/r2"]
+
+
+def test_a_release_that_cannot_wait_for_what_it_breaks_is_not_certain(work: Work) -> None:
+    line_world(work, "2", "3", old=True)
+    found = plan(work, to="core:^3.0.0")
+    assert found["waves"] == []
+    unsure = {one["repository"]: one["doubts"] for one in found["notCertain"]}
+    assert "which waits for it" in " ".join(unsure["@acme/r4"])

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import NoReturn, override
 
 from upgradeorder.clean import clean, visible
-from upgradeorder.fetch import NO_RELEASES, NOT_THERE, Names, choose_names, collect
+from upgradeorder.fetch import NO_RELEASES, NOT_THERE, Names, choose_names, collect, owner
 from upgradeorder.known import Known, default_file, load, now, save
 from upgradeorder.model import Repository, Wish
 from upgradeorder.plan import Options, Plan, Planner, WishError
@@ -27,6 +27,7 @@ from upgradeorder.scan import READERS, Scan, scan
 from upgradeorder.text import answer_lines
 
 PROGRAM = "upgradeorder"
+MOST_LISTED = 5
 CLOSED_PIPE = errno.EINVAL if sys.platform == "win32" else errno.EPIPE
 DONE, FAILED, WRONG_USAGE, NOT_CERTAIN = range(4)
 CODES = (
@@ -230,7 +231,8 @@ def kept_lines(
         data = ["--data", str(options.data)] if options.data else []
         command = [PROGRAM, "fetch", *map(str, options.paths), *data, *before, *more]
         yield ""
-        yield "Names that can be private were kept here. To ask about them as well:"
+        yield "Names that can be private were kept here."
+        yield "To ask about them as well, leave out what is private:"
         yield f"  {visible(shlex.join(command))}"
 
 
@@ -243,7 +245,7 @@ def given(options: argparse.Namespace, ecosystem: str) -> str:
 
 def name_lines(names: Names, address: str) -> Iterator[str]:
     yield f"{len(names.asked)} names for {clean(address)}"
-    yield from (f"  {clean(name)}" for name in names.asked)
+    yield from owner_lines(names.asked)
     if names.kept:
         yield f"{len(names.kept)} names are not sent"
         yield from (f"  {clean(name)}: {clean(why)}" for name, why in names.kept.items())
@@ -255,6 +257,20 @@ def name_lines(names: Names, address: str) -> Iterator[str]:
         yield f"look whether these are public, they are used next to {clean(place)}: " + ", ".join(
             used
         )
+
+
+def owner_lines(asked: Iterable[str]) -> Iterator[str]:
+    """One line for every owner with how many names it has, the smallest first."""
+    groups: dict[str, list[str]] = {}
+    for name in asked:
+        who = owner(name)
+        groups.setdefault(who or "", []).append(name[len(who) + 1 :] if who else name)
+    for who, found in sorted(groups.items(), key=lambda one: (len(one[1]), one[0])):
+        hidden = who and len(found) > MOST_LISTED
+        label = clean(who) if who else "no owner"
+        yield f"  {label} ({len(found)})" + ("" if hidden else ": " + ", ".join(map(clean, found)))
+    if groups:
+        yield "  leave an owner out with --exclude 'owner/*', and a name with --exclude name"
 
 
 def agreed() -> bool:

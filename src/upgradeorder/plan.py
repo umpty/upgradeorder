@@ -5,13 +5,14 @@ earlier step releases. Adding a release never makes an installation impossible, 
 repository as soon as it can go gives the shortest order.
 """
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 from upgradeorder.arborist import Node
 from upgradeorder.attempt import Edit, Goal, Impossible, Possible, Subject, attempt, wished_edits
+from upgradeorder.clean import clean
 from upgradeorder.model import (
     BESIDE,
     OVERRIDDEN,
@@ -31,6 +32,7 @@ from upgradeorder.solver import Fact, Relation
 from upgradeorder.universe import UNKNOWN, Universe
 
 LARGEST_GROUP_TO_SPLIT = 12
+MOST_REPLANS = 4
 TELLING = frozenset({Relation.NEEDS, Relation.CONFLICTS, Relation.REPLACES})
 NOT_FOR_USERS = frozenset({Kind.DEVELOPMENT, Kind.EXTRA})
 OWN_BUSINESS = frozenset({Kind.DEVELOPMENT, Kind.PLATFORM})
@@ -67,6 +69,7 @@ class Move:
     refused_there: bool = False
     unfinished: tuple[tuple[str, str], ...] = ()
     shared: tuple[tuple[str, str], ...] = ()
+    follows: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,8 @@ class Plan:
 @dataclass(frozen=True)
 class Options:
     development: bool = True
+    follows: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    doubts: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def without_extras(edits: tuple[Edit, ...]) -> tuple[Edit, ...]:
@@ -127,6 +132,11 @@ class Planner:
         wish: Wish,
         options: Options = Options(),
     ) -> None:
+        repositories, packages = list(repositories), list(packages)
+        self.start = (rules, repositories, packages, wish, options)
+        self.follows = dict(options.follows)
+        self.more_doubts = dict(options.doubts)
+        self.turns: dict[str, tuple[Possible, frozenset[str]]] = {}
         self.rules = rules
         self.wish = wish
         self.repositories = {self.key(one): one for one in repositories}
@@ -140,6 +150,8 @@ class Planner:
             for name, one in self.repositories.items()
         }
         self.doubts = self.leave_out_strangers()
+        for name, texts in self.more_doubts.items():
+            self.doubts[name] = (*self.doubts[name], *texts)
         self.universe = Universe(
             rules,
             [*(one for one in packages if one.name not in self.repositories), *self.own_packages()],
@@ -309,6 +321,119 @@ class Planner:
         return entry.bit(entry.planned) if entry.planned else 0
 
     def solve(self) -> Plan:
+        """A plan in which no release breaks what is not ready, and every advice installs."""
+        planner = self
+        follows: dict[str, frozenset[str]] = {}
+        later: dict[str, frozenset[str]] = {}
+        victims: dict[str, frozenset[str]] = {}
+        for _ in range(MOST_REPLANS):
+            plan = planner.solve_once()
+            if not planner.rules.nested:
+                return plan
+            later, victims = planner.broken_steps()
+            wanted: dict[str, frozenset[str]] = {}
+            for name, by in later.items():
+                wanted[name] = wanted.get(name, frozenset()) | by
+            for name, by in victims.items():
+                for one in by:
+                    wanted[one] = wanted.get(one, frozenset()) | {name}
+            new = {
+                name: by for name, by in wanted.items() if not by <= follows.get(name, frozenset())
+            }
+            if not new:
+                return plan
+            for name, by in new.items():
+                follows[name] = follows.get(name, frozenset()) | by
+            planner = self.again(follows)
+        texts: dict[str, tuple[str, ...]] = {}
+        for name, by in later.items():
+            texts[name] = (
+                f"it cannot be installed after the release of {planner.releases_of(by)}",
+            )
+        for name, by in victims.items():
+            texts[name] = (
+                f"it cannot be installed as it is after the release of {planner.releases_of(by)}",
+            )
+        return self.again(follows, texts).solve_once()
+
+    def again(
+        self,
+        follows: Mapping[str, frozenset[str]],
+        doubts: Mapping[str, tuple[str, ...]] | None = None,
+    ) -> Planner:
+        rules, repositories, packages, wish, options = self.start
+        return Planner(
+            rules,
+            repositories,
+            packages,
+            wish,
+            replace(options, follows=follows, doubts=doubts or {}),
+        )
+
+    def broken_steps(self) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]:
+        """What cannot be installed after the releases of the plan: the steps, and the repositories
+        as they are, which have to be left alone until their turn."""
+        waves = [
+            [self.key(move.repository) for move in wave if move.release] for wave in self.plan.waves
+        ]
+        everything = self.released
+        later: dict[str, frozenset[str]] = {}
+        victims: dict[str, frozenset[str]] = {}
+        for place, wave in enumerate(self.plan.waves):
+            before = frozenset(one for names in waves[:place] for one in names)
+            beside = frozenset(waves[place])
+            for move in wave:
+                name = self.key(move.repository)
+                if name not in self.turns:
+                    continue
+                result, at_turn = self.turns[name]
+                if not self.installs(name, result.requirements, everything, result.installed.held):
+                    others = sorted(everything - at_turn - {name})
+                    later[name] = self.culprits(
+                        name, result.requirements, at_turn, others, result.installed.held
+                    )
+                asked = self.requirements[name]
+                now = self.today(name)
+                if not isinstance(now, Installed):
+                    continue
+                reached = (before | beside) - {name}
+                if not self.installs(name, asked, reached, now.held):
+                    victims[name] = self.culprits(
+                        name, asked, frozenset(), sorted(reached), now.held
+                    )
+        return later, victims
+
+    def culprits(
+        self,
+        name: str,
+        requirements: tuple[Requirement, ...],
+        base: frozenset[str],
+        candidates: list[str],
+        allowed: Iterable[tuple[str, str, str]],
+    ) -> frozenset[str]:
+        found = frozenset(
+            one
+            for one in candidates
+            if not self.installs(name, requirements, base | {one}, allowed)
+        )
+        return found or frozenset(candidates)
+
+    def releases_of(self, names: Iterable[str]) -> str:
+        return " and ".join(f"{clean(name)} {self.numbers[name]}" for name in sorted(names))
+
+    def installs(
+        self,
+        name: str,
+        requirements: tuple[Requirement, ...],
+        released: frozenset[str],
+        allowed: Iterable[tuple[str, str, str]] = (),
+    ) -> bool:
+        """Whether npm installs it as written, without a version that has to be asked for."""
+        question = self.subject(name, Goal()).question(requirements, released, guess=False)
+        answer = resolve(self.universe, question)
+        return isinstance(answer, Installed) and set(answer.held) <= set(allowed)
+
+    def solve_once(self) -> Plan:
         waiting: dict[str, frozenset[str] | None] = {}
         for name in self.repositories:
             if self.doubts[name] or self.is_affected(name):
@@ -319,14 +444,25 @@ class Planner:
         certain = {name for name in waiting if not self.doubts[name]}
         while True:
             alone = self.next_wave(waiting, certain)
-            rest = [name for name in waiting if name in certain and name not in alone]
+            rest = [
+                name
+                for name in waiting
+                if name in certain and name not in alone and self.is_ready(name)
+            ]
             groups = list(self.next_groups(rest))
             if not alone and not groups:
                 break
             self.accept(alone, groups, waiting)
+        for name in waiting:
+            if not self.is_ready(name):
+                late = self.releases_of(self.follows[name] - self.released)
+                self.doubts[name] += (
+                    f"it has to wait for the release of {late}, which waits for it",
+                )
         self.explain(list(waiting))
         if self.rules.nested:
             self.look_back()
+            self.look_back_at_held()
             self.name_shared_lines()
         self.plan.left_alone = tuple(name for name in self.plan.left_alone if name in self.used())
         return self.plan
@@ -381,6 +517,28 @@ class Planner:
                 self.plan.unsure.append(self.not_known(name, doubt))
             else:
                 self.plan.blocked.append(self.blocked(name, (), after.facts, broken_later=True))
+
+    def look_back_at_held(self) -> None:
+        """What is held back stays as it is, and has to go on installing after every release."""
+        for place, one in enumerate(tuple(self.plan.blocked)):
+            name = self.key(one.repository)
+            now = self.today(name)
+            if one.broken_later or one.broken_today or not isinstance(now, Installed):
+                continue
+            subject = self.subject(name, Goal())
+            question = subject.question(subject.requirements, self.released, guess=False)
+            after = resolve(self.universe, question)
+            if isinstance(after, Stuck):
+                broken = self.blocked(
+                    name, one.waits_for, (*one.facts, *after.facts), broken_later=True
+                )
+            elif held := tuple(one for one in after.held if one not in now.held):
+                broken = replace(
+                    self.blocked(name, one.waits_for, one.facts, broken_later=True), held=held
+                )
+            else:
+                continue
+            self.plan.blocked[place] = broken
 
     def used(self) -> set[str]:
         """The packages that matter for the answer, and not all that could have."""
@@ -447,12 +605,17 @@ class Planner:
             nothing_new = needed is not None and not needed & self.released
             if name not in certain or (nothing_new and not self.rules.nested):
                 continue
+            if not self.is_ready(name):
+                continue
             result = self.try_one(name, self.released)
             if isinstance(result, Possible):
                 found[name] = result
             else:
                 waiting[name] = result.waits_for
         return found
+
+    def is_ready(self, name: str) -> bool:
+        return self.follows.get(name, frozenset()) <= self.released
 
     def next_groups(self, names: list[str]) -> Iterator[dict[str, Possible]]:
         """Repositories that need each other, in the smallest groups that can go at once."""
@@ -544,6 +707,7 @@ class Planner:
     ) -> None:
         moves = []
         for name, result in alone.items():
+            self.turns[name] = (result, self.released)
             move = self.move(name, result)
             if self.does_nothing(move):
                 self.plan.unaffected.append(move.repository)
@@ -557,6 +721,7 @@ class Planner:
             together = {name for name in group if self.is_released(name) or name in self.linked}
             released |= together
             for name, result in group.items():
+                self.turns[name] = (result, self.released | together)
                 move = self.move(name, result, released=self.released | together)
                 others = tuple(self.repositories[one].name for one in group if one != name)
                 moves.append(replace(move, together=others))
@@ -601,6 +766,9 @@ class Planner:
         )
         return Move(
             repository=repository,
+            follows=tuple(
+                sorted(self.repositories[one].name for one in self.follows.get(name, ()))
+            ),
             edits=without_extras(edits),
             release=release,
             unreleased=release is not None and not published_edits,
@@ -912,7 +1080,12 @@ class Planner:
         against = [fact for fact in now if self.is_against(fact)]
         clashing = [fact for fact in now if any(self.clash(fact, other) for other in now)]
         deeper = [fact for fact in now if fact.through]
-        return tuple(against or clashing or deeper or now)
+        partners = [
+            fact
+            for fact in now
+            if fact not in against and any(self.clash(fact, one) for one in against)
+        ]
+        return tuple([*against, *partners] or clashing or deeper or now)
 
     def clash(self, first: Fact, second: Fact) -> bool:
         if first.needs != second.needs or {first.relation, second.relation} != {Relation.NEEDS}:

@@ -111,6 +111,7 @@ def move_document(move: Move) -> dict[str, object]:
         ],
         "release": move.release,
         "alreadyInFiles": move.unreleased,
+        "goesAfterBecause": cleaned(move.follows),
         "sameLineAs": sorted({clean(name) for name, _ in move.shared}),
         "togetherWith": cleaned(move.together),
         "needsReleaseOf": cleaned(move.uses),

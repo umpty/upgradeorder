@@ -44,7 +44,7 @@ Wave 2: after wave 1
     runs on PHP 8.4 or newer
 ```
 
-A repository goes as soon as a complete set of versions exists with which it can be installed. The advice is always to allow the new version beside the old one, so a release breaks nothing for the repositories that are not ready.
+A repository goes as soon as a complete set of versions exists with which it can be installed. The advice is always to allow the new version beside the old one, so a release should not break a repository that is not ready. That is tried, not assumed: after each wave every repository that has not gone yet, and every one that is held back, is installed again as it is, and every step is installed again after the last wave. What a release breaks is moved behind the repository that it breaks, or is said to be not certain, and a repository that is held back and breaks is named with the release.
 
 The wish is a package or a pattern with a version, or the language itself:
 
@@ -61,7 +61,7 @@ For each clone below the directory it reads `composer.json`, `package.json`, `pn
 
 | Part | Meaning |
 |---|---|
-| Wave | Can go now, or after the waves before it. Everything in one wave can be done side by side |
+| Wave | Can go now, or after the waves before it. The releases of one wave can be made in any order, each installs with the others released (tried in random worlds, see below) |
 | Not certain | Something is not known or not understood, and the reason is named. It is never called ready or held back, also when the wish seems to have nothing to do with it |
 | Held back | It cannot go, also not when it allows newer versions of everything it uses. The packages that are in the way are named, and the repositories that it waits for |
 | Not affected | Everything in it was understood, it installs as it is, and the wish does not reach it |
@@ -81,7 +81,7 @@ The exit code is 0 when every repository has a certain answer, 1 when it failed,
 - The number of a coming release is a guess: the next minor version, or the next patch version before 1.0. The plan prints it, because others depend on it.
 - A package can have more versions than `fetch` reads: of the ones from npm and PyPI it takes the newest, the newest of every minor version and what is asked for exactly. Packages that only match in a few exact versions, such as `boto3` and `aiobotocore`, can end up as not certain.
 - npm does not search for versions that go together, so the plan names the ones to ask for: `needs chart 2.1.0, npm takes 2.3.0 by itself`. It is about npm 11 with `--strict-peer-deps`, also for repositories that use pnpm or Yarn, and it looks at the members of a workspace one by one. A repository with `overrides`, also in the root of its workspace, is not certain.
-- What remains for npm: in 2,218 random steps with distinct checksums, run on GitHub with npm 11, npm refused none of the steps that the plan calls ready. A shape that the program cannot follow, such as peers that go round without end, is not certain. The plan can also be later than needed: in one run, 3 steps (one for Composer, two for npm) could have gone a wave earlier with a change that the plan does not name, and in the 446 waiting steps of two later runs none. The advice itself installed every time.
+- What remains for npm: in 1,112 random worlds on GitHub (seeds 110000 and 120000, with npm 11 and distinct checksums), 4 repositories stopped installing after releases of the plan, or after the last wave, without the plan saying so (about 1 world in 280), and 1 repository was held back that npm would have installed. The program's copy of npm's placing of peers also differed from npm in 2 of about 1,560 random requests, without a visible effect on those plans. In the last run 1,152 steps were refused none at their own turn. A shape that the program cannot follow, such as peers that go round without end, is not certain. For Composer and uv none of 390 random worlds each had a repository that broke. The plan can also be later than needed: a step could have gone a wave earlier with a change that the plan does not name; the proof fails when that is more than 3 percent of the waiting steps.
 - Requirements that are made by code, such as in `setup.py`, are not read, and the repository is named.
 
 ## Development

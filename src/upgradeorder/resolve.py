@@ -107,12 +107,31 @@ def only_this(
     entries = [(universe.entries[name], chosen[name]) for name in names]
     terms = sorted((entry.index, entry.bit(version)) for entry, version in entries)
     if isinstance(why, UnclearError):
-        fact = Fact(ROOT, "", "", str(why), Relation.NOT_KNOWN)
-    else:
-        fact = Fact(
-            why.package, why.version, why.need.name, why.need.constraint, through=why.through
-        )
-    return Rule(tuple(terms), fact)
+        return Rule(tuple(terms), Fact(ROOT, "", "", str(why), Relation.NOT_KNOWN))
+    fact = Fact(why.package, why.version, why.need.name, why.need.constraint, through=why.through)
+    rule = Rule(tuple(terms), fact)
+    other = other_half(universe, chosen, why)
+    if other:
+        return Rule(tuple(terms), None, causes=(rule, Rule(tuple(terms), other)))
+    return rule
+
+
+def other_half(universe: Universe, chosen: dict[str, str], why: RefusedError) -> Fact | None:
+    """Another package in the set that asks for something that cannot go with what is refused."""
+    wanted = universe.mask(why.need.name, why.need.constraint)
+    asked = [*why.others]
+    for name, version in sorted(chosen.items()):
+        release = universe.entries[name].releases.get(version)
+        if name != why.package and release:
+            asked += [
+                (name, version, need.constraint)
+                for need in release.requirements
+                if need.name == why.need.name and not need.optional and need.kind != Kind.ENGINE
+            ]
+    for name, version, constraint in asked:
+        if not universe.mask(why.need.name, constraint) & wanted:
+            return Fact(name, version, why.need.name, constraint)
+    return None
 
 
 def installed_by_npm(
