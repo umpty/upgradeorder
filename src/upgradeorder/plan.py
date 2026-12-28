@@ -386,15 +386,20 @@ class Planner:
                 if name not in self.turns:
                     continue
                 result, at_turn = self.turns[name]
-                if not self.installs(name, result.requirements, everything):
+                if not self.installs(name, result.requirements, everything, result.installed.held):
                     others = sorted(everything - at_turn - {name})
-                    later[name] = self.culprits(name, result.requirements, at_turn, others)
+                    later[name] = self.culprits(
+                        name, result.requirements, at_turn, others, result.installed.held
+                    )
                 asked = self.requirements[name]
-                if not isinstance(self.today(name), Installed):
+                now = self.today(name)
+                if not isinstance(now, Installed):
                     continue
                 reached = (before | beside) - {name}
-                if not self.installs(name, asked, reached):
-                    victims[name] = self.culprits(name, asked, frozenset(), sorted(reached))
+                if not self.installs(name, asked, reached, now.held):
+                    victims[name] = self.culprits(
+                        name, asked, frozenset(), sorted(reached), now.held
+                    )
         return later, victims
 
     def culprits(
@@ -403,9 +408,12 @@ class Planner:
         requirements: tuple[Requirement, ...],
         base: frozenset[str],
         candidates: list[str],
+        allowed: Iterable[tuple[str, str, str]],
     ) -> frozenset[str]:
         found = frozenset(
-            one for one in candidates if not self.installs(name, requirements, base | {one})
+            one
+            for one in candidates
+            if not self.installs(name, requirements, base | {one}, allowed)
         )
         return found or frozenset(candidates)
 
@@ -413,10 +421,16 @@ class Planner:
         return " and ".join(f"{clean(name)} {self.numbers[name]}" for name in sorted(names))
 
     def installs(
-        self, name: str, requirements: tuple[Requirement, ...], released: frozenset[str]
+        self,
+        name: str,
+        requirements: tuple[Requirement, ...],
+        released: frozenset[str],
+        allowed: Iterable[tuple[str, str, str]] = (),
     ) -> bool:
+        """Whether npm installs it as written, without a version that has to be asked for."""
         question = self.subject(name, Goal()).question(requirements, released, guess=False)
-        return isinstance(resolve(self.universe, question), Installed)
+        answer = resolve(self.universe, question)
+        return isinstance(answer, Installed) and set(answer.held) <= set(allowed)
 
     def solve_once(self) -> Plan:
         waiting: dict[str, frozenset[str] | None] = {}
@@ -507,16 +521,23 @@ class Planner:
         """What is held back stays as it is, and has to go on installing after every release."""
         for place, one in enumerate(tuple(self.plan.blocked)):
             name = self.key(one.repository)
-            if one.broken_later or one.broken_today or not isinstance(self.today(name), Installed):
+            now = self.today(name)
+            if one.broken_later or one.broken_today or not isinstance(now, Installed):
                 continue
             subject = self.subject(name, Goal())
             question = subject.question(subject.requirements, self.released, guess=False)
             after = resolve(self.universe, question)
             if isinstance(after, Stuck):
-                facts = (*one.facts, *after.facts)
-                self.plan.blocked[place] = self.blocked(
-                    name, one.waits_for, facts, broken_later=True
+                broken = self.blocked(
+                    name, one.waits_for, (*one.facts, *after.facts), broken_later=True
                 )
+            elif held := tuple(one for one in after.held if one not in now.held):
+                broken = replace(
+                    self.blocked(name, one.waits_for, one.facts, broken_later=True), held=held
+                )
+            else:
+                continue
+            self.plan.blocked[place] = broken
 
     def used(self) -> set[str]:
         """The packages that matter for the answer, and not all that could have."""
