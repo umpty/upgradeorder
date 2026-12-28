@@ -80,6 +80,7 @@ class Blocked:
     asked: tuple[tuple[str, str], ...] = ()
     unfinished: tuple[tuple[str, str], ...] = ()
     locked: tuple[str, ...] = ()
+    held: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass
@@ -336,7 +337,14 @@ class Planner:
             after = resolve(
                 self.universe, subject.question(subject.requirements, self.released, guess=False)
             )
-            if isinstance(after, Installed) or not isinstance(self.today(name), Installed):
+            before = self.today(name)
+            if not isinstance(before, Installed):
+                continue
+            if isinstance(after, Installed):
+                if held := tuple(one for one in after.held if one not in before.held):
+                    self.plan.unaffected.remove(repository)
+                    blocked = self.blocked(name, (), (), broken_later=True)
+                    self.plan.blocked.append(replace(blocked, held=held))
                 continue
             self.plan.unaffected.remove(repository)
             answer = Impossible(after.facts, after.too_hard)

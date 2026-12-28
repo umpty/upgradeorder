@@ -158,4 +158,8 @@ def blocked_document(blocked: Blocked) -> dict[str, object]:
         "onlyForDevelopment": blocked.development_only,
         "alsoWithoutTheWish": blocked.broken_today,
         "onlyAfterTheseReleases": blocked.broken_later,
+        "holds": [
+            {"package": clean(name), "at": version, "insteadOf": taken}
+            for name, version, taken in blocked.held
+        ],
     }

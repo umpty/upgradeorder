@@ -173,12 +173,16 @@ def blocked_lines(blocked: Blocked, plan: Plan) -> Iterator[str]:
         yield f"{reason_line(reason)}"
     if len(found) > SHOWN:
         yield f"and {len(found) - SHOWN} more reasons, see --json"
-    if not (found or blocked.waits_for or blocked.unfinished):
+    for name, version, taken in blocked.held:
+        yield f"needs {clean(name)} {version} then, npm takes {taken} by itself"
+    if not (found or blocked.waits_for or blocked.unfinished or blocked.held):
         yield "no combination of versions works"
     if blocked.development_only:
         yield "only for development, with --no-dev it can go"
     if blocked.broken_later:
-        yield "can be installed today, and not after the releases above"
+        yield "can be installed today, and not after the releases above" + (
+            " without a change" if blocked.held else ""
+        )
     if blocked.broken_today:
         yield f"cannot be installed today either, without {clean(str(plan.wish))}"
 

@@ -67,5 +67,6 @@ A repository always has the fields `repository`, `path`, `ecosystem` (`composer`
 | `onlyForDevelopment` | True when it can go without its development requirements |
 | `alsoWithoutTheWish` | True when it cannot be installed today either |
 | `onlyAfterTheseReleases` | True when it can be installed today, and not after the releases in this plan |
+| `holds` | `package`, `at` and `insteadOf`: with these older versions it can still be installed after them |
 
 A reason has `package` and `version`, the one that is in the way, or null and an empty text for the repository itself. `newest` tells whether that is its newest version. `relation` is `needs`, `conflicts` or `replaces`, with `other` and `constraint` for what it asks. `through` lists the packages that bring it. `member` is the member of a workspace that asks for it, when that is another one than this repository.

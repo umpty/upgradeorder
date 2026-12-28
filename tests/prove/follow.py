@@ -101,6 +101,9 @@ class Follower:
             self.before = dict(self.released)
             self.released |= fresh
         for one in plan["heldBack"]:
+            if one["onlyAfterTheseReleases"]:
+                self.check_later(one)
+                continue
             self.counts["held back"] += 1
             if self.can_go(one, self.released):
                 self.wrong.append(f"{one['repository']} is not held back")
@@ -110,6 +113,17 @@ class Follower:
             if self.stays(name, {}) and not self.stays(name, self.released):
                 self.wrong.append(f"{one['repository']} is affected")
         self.counts["not certain"] += len(plan["notCertain"])
+
+    def check_later(self, one: Json) -> None:
+        """It works today, not after the releases, and then again with the versions of the plan."""
+        name = one["repository"]
+        self.counts["breaks later"] += 1
+        if not self.stays(name, {}) or self.stays(name, self.released):
+            self.wrong.append(f"{name} does not break")
+        asked = {"rootVersion": None, "versions": {}, "holds": one["holds"], "runtime": ""}
+        values = self.world.files[name]
+        if one["holds"] and (said := self.world.refusal(name, values, self.released, asked)):
+            self.wrong.append(f"{name} breaks also with the versions of the plan: {said}")
 
     def after(self, step: Json, changes: list[Json]) -> Json:
         return self.world.edited(self.world.files[step["repository"]], changes)
