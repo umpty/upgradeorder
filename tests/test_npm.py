@@ -484,6 +484,7 @@ def test_a_release_that_breaks_what_is_not_ready_waits_for_it(work: Work) -> Non
     found = plan(work, to="core:^19.0.0")
     order = [[one["repository"] for one in wave["repositories"]] for wave in found["waves"]]
     assert order == [["@acme/r2"], ["@acme/r4"], ["@acme/r3"]]
+    assert steps(found)["@acme/r4"]["goesAfterBecause"] == ["@acme/r2"]
 
 
 def test_a_release_that_cannot_wait_for_what_it_breaks_is_not_certain(work: Work) -> None:

@@ -170,7 +170,7 @@ class Follower:
                 self.wrong.append(f"{name} did not have to wait for {sorted(group)}")
         elif wave > 1:
             self.counts["waited"] += 1
-            if self.can_go(step, self.before):
+            if not step["goesAfterBecause"] and self.can_go(step, self.before):
                 self.later.append(f"{name} could have gone before wave {wave}")
         for change in step["changes"]:
             self.counts["changes"] += 1

@@ -37,6 +37,8 @@ A repository always has the fields `repository`, `path`, `ecosystem` (`composer`
 | `changes` | `package`, `kind`, `from`, `to`, `file`, and `wished`: false when it only changes to make the wish possible. `kind` is `require`, `development`, `peer`, `engine`, `platform` or `extra` |
 | `release` | The number of the release that others wait for, or null |
 | `alreadyInFiles` | True when the files already allow the wish and only the release is missing |
+| `goesAfterBecause` | Repositories whose release has to come first, because one of the two releases would break the other repository if it came sooner |
+| `sameLineAs` | Members of a pnpm workspace that use the same catalog line and are not ready |
 | `togetherWith` | Repositories that have to go at the same time, because they need each other |
 | `needsReleaseOf` | Repositories of which it uses the coming release |
 | `runtime` | The oldest version of the language with which this works, or null |

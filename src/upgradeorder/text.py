@@ -83,6 +83,8 @@ def work(move: Move, plan: Plan) -> Iterator[str]:
         yield "nothing to change"
     for name, file in move.shared:
         yield f"{clean(name)} uses the same line in {clean(file)} and is not ready"
+    if move.follows:
+        yield f"goes after {listed(move.follows)}: sooner, one would break the other"
     if move.together:
         yield f"at the same time as {listed(move.together)}, they need each other"
     if move.uses:

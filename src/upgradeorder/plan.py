@@ -69,6 +69,7 @@ class Move:
     refused_there: bool = False
     unfinished: tuple[tuple[str, str], ...] = ()
     shared: tuple[tuple[str, str], ...] = ()
+    follows: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -765,6 +766,9 @@ class Planner:
         )
         return Move(
             repository=repository,
+            follows=tuple(
+                sorted(self.repositories[one].name for one in self.follows.get(name, ()))
+            ),
             edits=without_extras(edits),
             release=release,
             unreleased=release is not None and not published_edits,
