@@ -66,6 +66,7 @@ def parse_version(text: str) -> Version:
 class Comparator:
     test: Callable[[Version], bool]
     anchor: Version | None = None
+    is_any: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ def parse_constraint(text: str) -> Constraint:
             continue
         parts = OPERATOR_SPACE.sub(r"\1", alternative).split() or [""]
         groups.append(tuple(one for part in parts for one in simple_comparators(part)))
+    groups = [tuple(one for one in group if not one.is_any) for group in groups]
     if () in groups:
         groups = [()]
     return Constraint(text, tuple(groups))
@@ -106,7 +108,7 @@ def parse_constraint(text: str) -> Constraint:
 def at_least(version: Version) -> Comparator:
     """Everything is at least 0.0.0 for npm, also the versions that come before it."""
     if version == Version((0, 0, 0)):
-        return Comparator(lambda _: True, version)
+        return Comparator(lambda _: True, version, is_any=not version.prerelease)
     return Comparator(lambda other: other >= version, version)
 
 
@@ -185,7 +187,7 @@ def simple_comparators(text: str) -> list[Comparator]:
         "<": lambda other: other < low,
         "<=": lambda other: other <= low,
     }
-    return [Comparator(tests[operator], low)]
+    return [at_least(low) if operator == ">=" else Comparator(tests[operator], low)]
 
 
 def partial_comparators(operator: str, numbers: list[int], low: Version) -> list[Comparator]:
