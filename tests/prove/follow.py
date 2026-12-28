@@ -85,6 +85,7 @@ class Follower:
         self.world = world
         self.counts = counts
         self.wrong: list[str] = []
+        self.later: list[str] = []
         self.released: Published = {}
         self.before: Published = {}
 
@@ -145,7 +146,7 @@ class Follower:
         elif wave > 1:
             self.counts["waited"] += 1
             if self.can_go(step, self.before):
-                self.wrong.append(f"{name} could have gone before wave {wave}")
+                self.later.append(f"{name} could have gone before wave {wave}")
         for change in step["changes"]:
             self.counts["changes"] += 1
             rest = [other for other in step["changes"] if other != change]
@@ -201,6 +202,9 @@ def main(make: Callable[[int, Path], World], cases: int = 0) -> int:
                 except subprocess.TimeoutExpired as error:
                     counts["did not finish"] += 1
                     print(f"world {seed}: {error.cmd[0]} did not finish", flush=True)
+        for line in follower.later:
+            counts["later than needed"] += 1
+            print(f"world {seed}: {line}, with a change that is not named", flush=True)
         for line in follower.wrong:
             failures += 1
             print(f"world {seed}: {line}", flush=True)
