@@ -2,15 +2,16 @@ import argparse
 import errno
 import json
 import os
+import shlex
 import signal
 import sys
 import warnings
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from importlib.metadata import version
 from pathlib import Path
 from typing import NoReturn, override
 
-from upgradeorder.clean import clean
+from upgradeorder.clean import clean, visible
 from upgradeorder.fetch import NO_RELEASES, NOT_THERE, Names, choose_names, collect
 from upgradeorder.known import Known, default_file, load, now, save
 from upgradeorder.model import Repository, Wish
@@ -176,11 +177,13 @@ def fetch(options: argparse.Namespace, web: Web) -> int:
         print_lines(name_lines(names[registry.ecosystem], registry.address))
     sys.stdout.flush()
     tell_problems(found)
-    if options.dry_run or not any(one.asked for one in names.values()):
+    known = Known(now(), options=chosen_options(options))
+    known.kept = {ecosystem: one.can_be_asked() for ecosystem, one in names.items()}
+    if options.dry_run:
+        print_lines(kept_lines(options, known.options, names_in(known.kept)))
         return NOT_CERTAIN if found.problems else DONE
-    if not options.yes and not agreed():
+    if any(one.asked for one in names.values()) and not (options.yes or agreed()):
         raise StopError("nothing was sent. Use --yes to go on without a question", WRONG_USAGE)
-    known = Known(now())
     broken = False
     for registry in registries:
         ecosystem = registry.ecosystem
@@ -199,7 +202,36 @@ def fetch(options: argparse.Namespace, web: Web) -> int:
     save(known, file)
     count = sum(map(len, known.packages.values()))
     print_lines([f"{count} packages in {clean(str(file))}"])
+    print_lines(kept_lines(options, known.options, names_in(known.kept)))
     return NOT_CERTAIN if broken or found.problems else DONE
+
+
+def chosen_options(options: argparse.Namespace) -> list[str]:
+    """What has to be said again to ask the same, without the directories and the data file."""
+    found = ["--only", options.only] if options.only else []
+    for ecosystem, registry in REGISTRIES.items():
+        address = getattr(options, f"{ecosystem}_registry")
+        if address != registry.address:
+            found += [f"--{ecosystem}-registry", address]
+    found += [part for pattern in options.exclude for part in ("--exclude", pattern)]
+    return found + [part for pattern in options.include for part in ("--include", pattern)]
+
+
+def names_in(kept: Mapping[str, Mapping[str, str]]) -> list[str]:
+    return sorted({name for names in kept.values() for name in names})
+
+
+def kept_lines(
+    options: argparse.Namespace, before: list[str], names: Iterable[str]
+) -> Iterator[str]:
+    """The command that asks about names that were kept here as well."""
+    more = [part for name in names for part in ("--include", name)]
+    if more:
+        data = ["--data", str(options.data)] if options.data else []
+        command = [PROGRAM, "fetch", *map(str, options.paths), *data, *before, *more]
+        yield ""
+        yield "Names that can be private were kept here. To ask about them as well:"
+        yield f"  {visible(shlex.join(command))}"
 
 
 def given(options: argparse.Namespace, ecosystem: str) -> str:
@@ -215,6 +247,14 @@ def name_lines(names: Names, address: str) -> Iterator[str]:
     if names.kept:
         yield f"{len(names.kept)} names are not sent"
         yield from (f"  {clean(name)}: {clean(why)}" for name, why in names.kept.items())
+    places: dict[str, list[str]] = {}
+    for name in names.asked:
+        if name in names.beside:
+            places.setdefault(names.beside[name], []).append(clean(name))
+    for place, used in places.items():
+        yield f"look whether these are public, they are used next to {clean(place)}: " + ", ".join(
+            used
+        )
 
 
 def agreed() -> bool:
@@ -253,11 +293,14 @@ def run_plan(options: argparse.Namespace) -> int:
         tuple(found.problems),
         tuple(found.repositories),
         known.missing if known else {},
+        known.kept if known else {},
     )
     if options.json:
         sys.stdout.write(json.dumps(document(answer), indent=2) + "\n")
     else:
         print_lines(answer_lines(answer))
+        if known:
+            print_lines(kept_lines(options, known.options, answer.include))
         if known is None:
             sys.stderr.write(f"{PROGRAM}: run '{PROGRAM} fetch' first to know about packages\n")
     return DONE if answer.is_complete else NOT_CERTAIN

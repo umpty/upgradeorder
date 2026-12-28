@@ -10,10 +10,10 @@ can. So what comes first decides where the rest can go.
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
 from heapq import heappop, heappush
 
-from upgradeorder.model import Kind, Release, Requirement
+from upgradeorder.arborist import Shelf, UnclearError, in_order
+from upgradeorder.model import BESIDE, Kind, Release, Requirement
 from upgradeorder.peers import PeerSet
 from upgradeorder.solver import ABSENT, Fact, Relation, Rule
 from upgradeorder.universe import UNKNOWN, Universe
@@ -23,8 +23,6 @@ SAME = "same needs as "
 LIFTED = "lifted "
 MOST_COPIES = 20_000
 MOST_RULES = 12
-SIGNS = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$"
-LAST = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -100,6 +98,12 @@ class Findings:
     versions: set[tuple[str, str]] = field(default_factory=set)
 
 
+def coming(universe: Universe, released: frozenset[str], name: str) -> Release | None:
+    """What the planned release of a repository of our own asks for, when it is there by then."""
+    entry = universe.entries[name]
+    return entry.releases[entry.planned] if entry.planned and name in released else None
+
+
 def pick(universe: Universe, need: Requirement, released: frozenset[str]) -> str | None:
     """The version that npm takes by itself."""
     entry = universe.entries[need.name]
@@ -114,10 +118,36 @@ def pick(universe: Universe, need: Requirement, released: frozenset[str]) -> str
     return entry.versions[(good or allowed).bit_length() - 2]
 
 
-@lru_cache(maxsize=1 << 16)
-def in_order(path: str) -> tuple[int, ...]:
-    """Sorts as npm does: signs, then digits, then letters without looking at their case."""
-    return tuple(SIGNS.index(sign) if sign in SIGNS else LAST + ord(sign.lower()) for sign in path)
+def shelf_of(
+    universe: Universe, released: frozenset[str], used: dict[str, Release | None] | None = None
+) -> Shelf:
+    """What npm can choose from, with the releases by then. Tells which of our own were used."""
+
+    def take(need: Requirement) -> str | None:
+        universe.ensure([need.name])
+        if used is not None and need.name not in used:
+            used[need.name] = coming(universe, released, need.name)
+        if not universe.rules.is_constraint(need.constraint) and need.constraint != BESIDE:
+            raise UnclearError(f"{need.name} comes from {need.constraint}")
+        taken = pick(universe, need, released)
+        if taken == UNKNOWN:
+            raise UnclearError(f"{need.name} is not known")
+        return taken
+
+    def fits(need: Requirement, version: str) -> bool:
+        entry = universe.entries[need.name]
+        return bool(universe.mask(need.name, need.constraint) & entry.bit(version))
+
+    def release(name: str, version: str) -> Release:
+        found = universe.entries[name].releases.get(version)
+        if found is None:
+            raise UnclearError(f"{name} {version} is not known")
+        return found
+
+    def place(name: str, version: str) -> int:
+        return universe.entries[name].bit(version)
+
+    return Shelf(take, fits, release, place)
 
 
 class Tree:

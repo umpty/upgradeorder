@@ -116,8 +116,7 @@ def parse(content: bytes, beside: bytes = b"") -> Manifest:
         elif one.kind != Kind.ENGINE:
             doubts.append(f"it takes {one.name} from {one.constraint}, which is not a version")
             incomplete = incomplete or one.kind != Kind.DEVELOPMENT
-    settings = table(values, "pnpm")
-    if any(values.get(part) for part in OVERRIDES) or settings.get("overrides") or shared.overrides:
+    if has_overrides(values) or shared.overrides:
         doubts.append(OVERRIDDEN)
     return Manifest(
         file=FILE,
@@ -128,6 +127,11 @@ def parse(content: bytes, beside: bytes = b"") -> Manifest:
         doubts=tuple(doubts),
         incomplete=incomplete,
     )
+
+
+def has_overrides(values: Mapping[str, object]) -> bool:
+    settings = table(values, "pnpm")
+    return any(values.get(part) for part in OVERRIDES) or bool(settings.get("overrides"))
 
 
 def workspaces(content: bytes) -> list[str]:

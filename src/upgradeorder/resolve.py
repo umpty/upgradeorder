@@ -1,14 +1,16 @@
 """Tells whether one repository can be installed, with which versions, or what is in the way."""
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 
-from upgradeorder.model import BESIDE, Kind, Requirement, without_extra
-from upgradeorder.nested import Tree, pick, refusals
+from upgradeorder.arborist import Builder, Node, RefusedError, Told, UnclearError
+from upgradeorder.model import BESIDE, Kind, Release, Requirement, without_extra
+from upgradeorder.nested import Tree, coming, pick, refusals, shelf_of
 from upgradeorder.solver import ABSENT, Fact, Relation, Rule, Solver, TooHardError, bits
 from upgradeorder.universe import UNKNOWN, Universe
 
 ROOT = ""
+MOST_REFUSALS = 30
 
 
 @dataclass(frozen=True)
@@ -54,15 +56,31 @@ def resolve_nested(universe: Universe, question: Question) -> Installed | Stuck:
     leaves_out = {universe.rules.runtime}
     asked = {need.name for need in question.requirements} | leaves_out
     settled = set(asked)
-    trees: list[Tree] = []
+    found: list[Installed] = []
+    refused_by_npm = 0
 
     def review(chosen: dict[str, str]) -> list[Rule]:
         if unasked := chosen.keys() - reached(universe, chosen, asked):
             return [only_when_asked(universe, name, unasked) for name in sorted(unasked)]
+        nonlocal refused_by_npm
+        real = installed_by_npm(universe, question, chosen)
+        if isinstance(real, Installed):
+            found[:] = [real]
+            return []
         tree = Tree(universe, question.released, chosen)
         tree.build(chosen.keys() - leaves_out)
-        trees[:] = [tree]
         refused = refusals(tree, guess=question.guess)
+        if not refused and question.guess and isinstance(real, UnclearError):
+            guessed = installed_nested(tree, question, chosen.keys() - leaves_out)
+            if not (guessed.guessed or guessed.doubts):
+                guessed = replace(guessed, doubts=(str(real),))
+            found[:] = [guessed]
+            return []
+        if not refused:
+            refused_by_npm += 1
+            if refused_by_npm > MOST_REFUSALS:
+                raise TooHardError
+            refused = [only_this(universe, chosen, chosen.keys() - leaves_out, real)]
         mentioned = {universe.names[index] for rule in refused for index, _ in rule.terms}
         new = mentioned - settled
         settled.update(new)
@@ -74,9 +92,108 @@ def resolve_nested(universe: Universe, question: Question) -> Installed | Stuck:
         settled.update(asked)
         chosen = search(universe, question, first_rules(universe, question) + more, review)
         if not isinstance(chosen, Stuck):
-            return installed_nested(trees[0], question, chosen.keys() - leaves_out)
+            return found[0]
         answer = chosen
     return answer
+
+
+def only_this(
+    universe: Universe,
+    chosen: dict[str, str],
+    names: Iterable[str],
+    why: RefusedError | UnclearError,
+) -> Rule:
+    """npm stops at this combination, and nothing tells which others that is true for."""
+    entries = [(universe.entries[name], chosen[name]) for name in names]
+    terms = sorted((entry.index, entry.bit(version)) for entry, version in entries)
+    if isinstance(why, UnclearError):
+        fact = Fact(ROOT, "", "", str(why), Relation.NOT_KNOWN)
+    else:
+        fact = Fact(
+            why.package, why.version, why.need.name, why.need.constraint, through=why.through
+        )
+    return Rule(tuple(terms), fact)
+
+
+def installed_by_npm(
+    universe: Universe, question: Question, chosen: dict[str, str]
+) -> Installed | RefusedError | UnclearError:
+    """What npm installs when it is asked for the wish and for what it does not take by itself."""
+    names = sorted(chosen.keys() - {universe.rules.runtime})
+    asked = {need.name for need in question.requirements}
+    needs, held = [], []
+    for place, need in enumerate(question.requirements):
+        name = need.name
+        if name not in names or chosen[name] == UNKNOWN:
+            continue
+        constraint = question.targets.get(name, need.constraint)
+        if need.constraint == BESIDE:
+            constraint = BESIDE
+        elif place in question.raised and not fits(universe, name, constraint, chosen[name]):
+            constraint = universe.rules.raised(constraint, chosen[name], pinned=False)
+        one = replace(need, constraint=constraint)
+        taken = pick(universe, one, question.released)
+        if taken != chosen[name] and constraint != BESIDE:
+            held.append((name, chosen[name], taken or chosen[name]))
+            one = replace(one, constraint=chosen[name])
+        needs.append(one)
+    if len(needs) < len(asked & set(names)):
+        return UnclearError("something that it asks for is not known")
+    needs += [
+        Requirement(name, question.targets[name], Kind.DEVELOPMENT)
+        for name in names
+        if name in question.targets and name not in asked
+    ]
+    answer = install(universe, question.released, tuple(needs))
+    if isinstance(answer, RefusedError):
+        others = held_peers(universe, question, chosen, asked | question.targets.keys())
+        if others:
+            pins = [Requirement(name, at, Kind.DEVELOPMENT) for name, at, _ in others]
+            answer = install(universe, question.released, (*needs, *pins))
+            held += others
+    if not isinstance(answer, Node):
+        return answer
+    top = {name: node.version for name, node in answer.children.items()}
+    versions = {name: top[name] for name in names if name in top}
+    versions |= {name: chosen[name] for name in chosen.keys() & {universe.rules.runtime}}
+    copies = {(node.package, node.version) for node in answer.family() if node.parent}
+    return Installed(
+        versions, (), held=tuple(sorted(dict.fromkeys(held))), below=tuple(sorted(copies))
+    )
+
+
+def held_peers(
+    universe: Universe, question: Question, chosen: dict[str, str], known: Iterable[str]
+) -> list[tuple[str, str, str]]:
+    """The peers at the top that npm does not take in these versions by itself."""
+    found: dict[str, str] = {}
+    for name, version in chosen.items():
+        release = universe.entries[name].releases.get(version)
+        for need in release.requirements if release else ():
+            if need.kind == Kind.PEER and need.name in chosen and need.name not in known:
+                taken = pick(universe, need, question.released) or chosen[need.name]
+                found.setdefault(need.name, taken)
+    return [(name, chosen[name], one) for name, one in found.items() if one != chosen[name]]
+
+
+def install(universe: Universe, released: frozenset[str], needs: tuple[Requirement, ...]) -> Told:
+    """The answer for the same question is kept, as long as the releases in it stay the same."""
+    known = universe.installs.setdefault(needs, [])
+    for used, answer in known:
+        if all(coming(universe, released, name) == one for name, one in used.items()):
+            return answer
+    seen: dict[str, Release | None] = {}
+    result: Told
+    try:
+        result = Builder(shelf_of(universe, released, seen), needs).build()
+    except (RefusedError, UnclearError) as error:
+        result = error.with_traceback(None)
+    known.append((seen, result))
+    return result
+
+
+def fits(universe: Universe, name: str, constraint: str, version: str) -> bool:
+    return bool(universe.mask(name, constraint) & universe.entries[name].bit(version))
 
 
 def reached(universe: Universe, chosen: dict[str, str], asked: set[str]) -> set[str]:

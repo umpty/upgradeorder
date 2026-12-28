@@ -131,16 +131,60 @@ def local(rng: random.Random, name: str) -> Json:
     return values
 
 
+RANGES = ["^{0}.0.0", "~{0}.0.0", ">={0}.0.0", "{0}.x", "^{0}.0.0 || ^{1}.0.0"]
+
+
+def loose(rng: random.Random, majors: tuple[int, ...]) -> str:
+    major = rng.choice(majors)
+    return rng.choice(RANGES).format(major, major + 1)
+
+
+def tangled(rng: random.Random) -> dict[str, dict[str, Json]]:
+    """Few packages that ask for each other in every way, with peers that contradict each other."""
+    found: dict[str, dict[str, Json]] = {"frame": copied(MAJORS)}
+    for name in OTHERS[: rng.randint(2, 4)]:
+        found[name] = {}
+        for major in range(1, rng.randint(2, 4)):
+            values: Json = {}
+            for other in ("frame", *(one for one in found if one not in {"frame", name})):
+                if rng.random() < (0.85 if other == "frame" else 0.4):
+                    is_peer = rng.random() < 0.75
+                    part = "peerDependencies" if is_peer else "dependencies"
+                    majors = (2, 2, 3) if other == "frame" else (1, 1, 2)
+                    values.setdefault(part, {})[other] = loose(rng, majors)
+                    if is_peer and rng.random() < 0.4:
+                        values.setdefault("peerDependenciesMeta", {})[other] = {"optional": True}
+            found[name][f"{major}.0.0"] = values
+    return found
+
+
+def tangled_local(rng: random.Random, name: str, others: list[str]) -> Json:
+    values: Json = {"name": name, "dependencies": {}, "devDependencies": {}, "peerDependencies": {}}
+    if rng.random() < 0.6:
+        part = rng.choice(["dependencies", "dependencies", "peerDependencies"])
+        values[part]["frame"] = rng.choice(["^2.0.0", "^2.0.0", "2.x", ">=2.0.0"])
+    for other in rng.sample(others, rng.randint(0, min(3, len(others)))):
+        part = "devDependencies" if rng.random() < 0.2 else "dependencies"
+        values[part][other] = loose(rng, (1, 1, 2))
+    for other in rng.sample([one for one in LOCALS if one != name], rng.choice([0, 1, 2, 3])):
+        part = "devDependencies" if rng.random() < 0.2 else "dependencies"
+        values[part][other] = rng.choice(["^1.0.0", "1.x", ">=1.0.0"])
+    return values
+
+
 def write(directory: Path, values: Json) -> None:
     text = {key: value for key, value in values.items() if value != {}}
     (directory / "package.json").write_text(json.dumps(text, indent=2))
 
 
-def peers(optional: bool = False, **names: str) -> Json:
-    values: Json = {"peerDependencies": names}
-    if optional:
-        values["peerDependenciesMeta"] = {name: {"optional": True} for name in names}
-    return values
+def peers(**names: str) -> Json:
+    return {"peerDependencies": names}
+
+
+def partly(*optional: str, **names: str) -> Json:
+    return peers(**names) | {
+        "peerDependenciesMeta": {name: {"optional": True} for name in optional}
+    }
 
 
 def needs(**names: str) -> Json:
@@ -149,7 +193,7 @@ def needs(**names: str) -> Json:
 
 MAJORS: dict[str, Json] = {"2.0.0": {}, "2.1.0": {}, "3.0.0": {}, "3.1.0": {}}
 OLD, NEW = peers(frame="^2.0.0"), peers(frame="^3.0.0")
-MAYBE_OLD, MAYBE_NEW = peers(optional=True, frame="^2.0.0"), peers(optional=True, frame="^3.0.0")
+MAYBE_OLD, MAYBE_NEW = partly("frame", frame="^2.0.0"), partly("frame", frame="^3.0.0")
 CASES: list[tuple[dict[str, dict[str, Json]], dict[str, str]]] = [
     ({"two": {"1.0.0": needs(frame="~2.0.0", c="~1.0.0")}, "c": {"1.0.0": OLD}}, {"two": "*"}),
     (
@@ -189,7 +233,48 @@ CASES: list[tuple[dict[str, dict[str, Json]], dict[str, str]]] = [
         },
         {"icons": "^2.0.0", "site": "*"},
     ),
+    (
+        {
+            "b": {"1.0.0": OLD},
+            "d": {"3.0.0": MAYBE_NEW},
+            "r0": {"1.0.0": needs(frame=">=2.0.0", b="^1.0.0", d=">=1.0.0")},
+        },
+        {"r0": "^1.0.0"},
+    ),
 ]
+
+
+def family() -> tuple[dict[str, dict[str, Json]], dict[str, Json]]:
+    """A family of packages with peers that go round, in which npm stopped at a ready step."""
+    others: dict[str, dict[str, Json]] = {
+        "a": {"1.0.0": peers(frame=">=2.0.0"), "2.0.0": NEW},
+        "b": {
+            "1.0.0": needs(frame=">=2.0.0") | peers(a=">=2.0.0"),
+            "2.0.0": needs(frame="~3.0.0") | partly("a", a="~1.0.0"),
+            "3.0.0": NEW,
+        },
+        "c": {
+            "1.0.0": peers(frame=">=2.0.0", b="^2.0.0"),
+            "2.0.0": partly("frame", frame="^2.0.0", b="~1.0.0"),
+            "3.0.0": MAYBE_OLD,
+        },
+        "d": {"1.0.0": partly("frame", frame="2.x", b="^1.0.0"), "2.0.0": peers(frame="~2.0.0")},
+    }
+    files = {
+        "@acme/r0": needs(frame=">=2.0.0"),
+        "@acme/r1": needs(a="^1.0.0") | {"devDependencies": {"b": "~1.0.0"}},
+        "@acme/r2": {"devDependencies": {"@acme/r0": "^1.0.0"}},
+        "@acme/r5": {"dependencies": {"d": ">=1.0.0", "c": "^0.0.0 || ^1.0.0"}},
+        "@acme/r6": {"dependencies": {"c": "^1.0.0", "b": "^1.0.0"}},
+    }
+    files["@acme/r1"]["dependencies"]["@acme/r6"] = "1.x"
+    files["@acme/r5"]["dependencies"]["@acme/r1"] = "^1.0.0"
+    files["@acme/r6"]["dependencies"] |= {
+        "@acme/r1": "1.x",
+        "@acme/r2": ">=1.0.0",
+        "@acme/r5": "1.x",
+    }
+    return others, files
 
 
 class NpmWorld:
@@ -200,9 +285,18 @@ class NpmWorld:
         self.directory = directory
         self.registry = Registry()
         threading.Thread(target=self.registry.serve_forever, daemon=True).start()
-        self.packages = externals(rng)
+        is_tangled = seed % 2 == 1
+        self.packages = tangled(rng) if is_tangled else externals(rng)
         self.files: dict[str, Json] = {}
         self.published: Published = {}
+        if seed == -len(CASES) - 1:
+            others, files = family()
+            self.packages = {"frame": MAJORS, **others}
+            for name, content in files.items():
+                empty: Json = {"dependencies": {}, "devDependencies": {}, "peerDependencies": {}}
+                self.files[name] = {"name": name} | empty | content
+                self.published[name] = {"1.0.0": self.files[name]}
+            return
         if seed < 0:
             others, asked = CASES[seed]
             self.packages = {"frame": MAJORS, **others}
@@ -212,7 +306,8 @@ class NpmWorld:
             return
         names = LOCALS[: rng.randint(3, len(LOCALS))]
         for name in names:
-            values = local(rng, name)
+            strangers = [one for one in self.packages if one != "frame"]
+            values = tangled_local(rng, name, strangers) if is_tangled else local(rng, name)
             for part in ("dependencies", "devDependencies"):
                 for other in LOCALS:
                     stranger = other not in names or (other > name and rng.random() < 0.3)
@@ -296,7 +391,7 @@ class NpmWorld:
         for one in wished:
             for part in PARTS:
                 constraint = asked[part].get(one, WISH)
-                if WISH not in constraint and ">=2" not in constraint:
+                if not any(RULES.allows(constraint, version) for version in ("3.0.0", "3.1.0")):
                     return f"{one} {constraint} shuts the wish out"
             part = next((part for part in PARTS if one in asked[part]), "devDependencies")
             asked[part][one] = WISH
@@ -369,4 +464,4 @@ PARTS = ("dependencies", "devDependencies", "peerDependencies")
 SECTION = {"require": "dependencies", "development": "devDependencies", "peer": "peerDependencies"}
 
 if __name__ == "__main__":
-    sys.exit(main(NpmWorld, len(CASES)))
+    sys.exit(main(NpmWorld, len(CASES) + 1))

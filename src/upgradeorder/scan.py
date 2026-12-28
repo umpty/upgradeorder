@@ -4,13 +4,13 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from itertools import islice
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from upgradeorder import git
-from upgradeorder.model import Kind, Manifest, Problem, Release, Repository
-from upgradeorder.read import composer, npm, pnpm, python
+from upgradeorder.model import OVERRIDDEN, Kind, Manifest, Problem, Release, Repository
+from upgradeorder.read import composer, lists, npm, pnpm, python
 from upgradeorder.read.sources import declared
-from upgradeorder.read.values import NothingHereError, ReadError, read_file
+from upgradeorder.read.values import NothingHereError, ReadError, parse_json, read_file
 from upgradeorder.rules import RULES
 from upgradeorder.rules.base import Rules
 
@@ -147,7 +147,7 @@ def members(directory: Path, readers: tuple[Reader, ...], problems: list[Problem
                 for left_out in below(directory, pattern[1:]):
                     found.pop(left_out, None)
                 continue
-            if PurePosixPath(pattern).is_absolute() or ".." in PurePosixPath(pattern).parts:
+            if is_outside(pattern):
                 problems.append(Problem(str(directory), f"has a member outside it: {pattern}"))
                 continue
             for path in below(directory, pattern):
@@ -156,10 +156,16 @@ def members(directory: Path, readers: tuple[Reader, ...], problems: list[Problem
     return list(found)
 
 
+def is_outside(pattern: str) -> bool:
+    """Whether a pattern leads out of the repository, on every system."""
+    posix, windows = PurePosixPath(pattern), PureWindowsPath(pattern)
+    return posix.is_absolute() or bool(windows.drive or windows.root) or ".." in posix.parts
+
+
 def below(directory: Path, pattern: str) -> list[Path]:
     """What a pattern finds below a repository. The repository itself is read anyway."""
     parts = PurePosixPath(pattern).parts
-    if not parts or ".." in parts or PurePosixPath(pattern).is_absolute():
+    if not parts or is_outside(pattern):
         return []
     paths = islice(directory.glob("/".join(parts)), MOST_REPOSITORIES)
     return sorted(
@@ -198,6 +204,7 @@ def read_directory(
 ) -> None:
     found = [reader for reader in readers if (directory / reader.file).exists()]
     done: set[str] = set()
+    is_fine = False
     for reader in found:
         if reader.ecosystem in done:
             continue
@@ -205,18 +212,16 @@ def read_directory(
             content = read_file(directory / reader.file)
             manifest = reader.read(content, beside(directory, workspace, reader))
         except NothingHereError:
+            is_fine = is_fine or bool(members(directory, (reader,), []))
             continue
         except ReadError as error:
             result.problems.append(Problem(str(directory / reader.file), str(error)))
         else:
-            if reader.ecosystem == python.ECOSYSTEM:
-                manifest = with_lists(directory, manifest, result.problems)
-            places = dict.fromkeys(filter(None, (workspace, directory)))
-            manifest = replace(manifest, sources=declared(reader.ecosystem, places))
+            manifest = completed(manifest, directory, workspace, result.problems)
             one = repository(directory, manifest, reader, result.problems)
             if reader.ecosystem == python.ECOSYSTEM and is_locked(directory, workspace, reader):
                 one = replace(one, workspace=workspace)
-            result.repositories.append(one)
+            result.repositories.append(replace(one, catalog=workspace or directory))
         done.add(reader.ecosystem)
     if any(reader.ecosystem == python.ECOSYSTEM for reader in readers):
         result.problems += [
@@ -229,8 +234,30 @@ def read_directory(
             if (directory / name).exists():
                 result.problems.append(Problem(str(directory / name), why))
                 return
-    if not done and not any((directory / name).exists() for name in NOT_SUPPORTED):
+    is_fine = is_fine or any((directory / name).exists() for name in NOT_SUPPORTED)
+    if not done and not is_fine:
         result.problems.append(Problem(str(directory), "has no file that can be read in its root"))
+
+
+def completed(
+    manifest: Manifest, directory: Path, workspace: Path | None, problems: list[Problem]
+) -> Manifest:
+    """With what other files in the repository say about it."""
+    if manifest.ecosystem == python.ECOSYSTEM:
+        manifest = with_lists(directory, manifest, problems)
+    if manifest.ecosystem == npm.ECOSYSTEM and workspace and overrides(workspace):
+        doubts = dict.fromkeys((*manifest.doubts, OVERRIDDEN))
+        manifest = replace(manifest, doubts=tuple(doubts))
+    places = dict.fromkeys(filter(None, (workspace, directory)))
+    return replace(manifest, sources=declared(manifest.ecosystem, places))
+
+
+def overrides(workspace: Path) -> bool:
+    """What the root overrides counts for every member. A root that is wrong was told there."""
+    try:
+        return npm.has_overrides(parse_json(read_file(workspace / npm.FILE)))
+    except ReadError:
+        return False
 
 
 def is_locked(directory: Path, workspace: Path | None, reader: Reader) -> bool:
@@ -244,21 +271,26 @@ def is_locked(directory: Path, workspace: Path | None, reader: Reader) -> bool:
 
 def with_lists(directory: Path, manifest: Manifest, problems: list[Problem]) -> Manifest:
     """Adds what the lists for pip ask for that are beside the file which names the package."""
-    files = {
-        path.relative_to(directory).as_posix()
-        for pattern in ("*requirements*.txt", "requirements/*.txt")
-        for path in directory.glob(pattern)
-        if "constraint" not in path.name
-    }
-    asked, doubts = list(manifest.release.requirements), list(manifest.doubts)
-    for file in sorted(files - {manifest.file}):
+    found = lists.find(directory)
+    asked = list(manifest.release.requirements)
+    doubts = [*manifest.doubts, *(f"{name} {why}" for name, why in found.troubles)]
+    for one in found.files:
+        if one.name == manifest.file:
+            continue
+        is_main = one.is_main and manifest.file == lists.MAIN
         try:
-            more = python.parse_requirements(read_file(directory / file), file, files)
+            more = python.parse_requirements(
+                one.content,
+                one.name,
+                Kind.NEEDS if is_main else Kind.DEVELOPMENT,
+                only_limits=one.only_limits,
+            )
         except ReadError as error:
-            problems.append(Problem(str(directory / file), str(error)))
+            problems.append(Problem(str(directory / one.name), str(error)))
             continue
         asked += [
-            replace(one, kind=Kind.DEVELOPMENT, file=file) for one in more.release.requirements
+            need if need.file else replace(need, file=one.name)
+            for need in more.release.requirements
         ]
         doubts += more.doubts
     if manifest.file == "setup.cfg" and (directory / "setup.py").exists():

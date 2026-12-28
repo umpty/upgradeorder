@@ -233,3 +233,15 @@ def test_the_newest_version_for_every_python_is_read(server: Server, web: Web) -
     package = registry.fetch("frame")
     assert package is not None
     assert {"1.2.3", "1.5.19"} <= {*registry.choose(package, versions)}
+
+
+def test_an_old_trial_is_read_when_nothing_finished_came_of_it(server: Server, web: Web) -> None:
+    versions = ["1.0.0b1", "2.0.0rc1", "2.0.0", "2.1.0b1", "2.1.0"]
+    server.pages["/simple/frame/"] = {"versions": versions, "files": []}
+    server.pages["/pypi/frame/1.0.0b1/json"] = {"info": {}, "urls": [{"filename": "x.whl"}]}
+    collector = Collector(PyPI(web, server.address), PythonRules(), frozenset())
+    collector.collect([Requirement("frame", "==1.*")])
+    assert "1.0.0b1" in collector.packages["frame"].releases
+    package = PyPI(web, server.address).fetch("frame")
+    assert package is not None
+    assert package.unread == ["1.0.0b1", "2.0.0", "2.1.0"]

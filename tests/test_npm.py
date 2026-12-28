@@ -249,9 +249,12 @@ def test_a_release_that_is_used_deeper_is_waited_for(frame: Work) -> None:
 
 
 def test_tells_what_breaks_after_a_release_of_our_own(frame: Work) -> None:
-    """npm takes the newest frame for ui and then stops at table, which nobody asked to change."""
-    frame.npm_package("table", {"1.0.0": {}, "1.1.0": {"peerDependencies": CORE}})
-    frame.npm("@acme/ui", {"dependencies": {"table": "^1.0.0"}, "peerDependencies": CORE}, "v1.0.0")
+    """The release of ui allows the newest table, and that asks for a part that does not exist."""
+    newest = {"dependencies": {"part": "^9.0.0"}}
+    tables = {"1.0.0": {"peerDependencies": CORE}, "2.0.0": {}, "2.1.0": newest}
+    frame.npm_package("table", tables)
+    frame.npm_package("part", {"1.0.0": {}})
+    frame.npm("@acme/ui", {"dependencies": {**CORE, "table": "^1.0.0"}}, "v1.0.0")
     frame.npm_package("form", {"1.0.0": {"dependencies": {"@acme/ui": "^1.0.0"}}})
     frame.npm("@acme/site", {"dependencies": {"form": "^1.0.0"}})
     found = plan(frame)
@@ -313,6 +316,7 @@ def test_what_depends_on_the_order_of_npm_is_not_certain(frame: Work) -> None:
 
 def test_a_tree_without_end_is_not_certain(frame: Work, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("upgradeorder.nested.MOST_COPIES", 5)
+    monkeypatch.setattr("upgradeorder.arborist.MOST_NODES", 5)
     for number in range(8):
         needs = {"dependencies": {f"part{number + 1}": "*"}} if number < 7 else {}
         frame.npm_package(f"part{number}", {"1.0.0": needs})
@@ -368,9 +372,8 @@ def test_what_comes_later_goes_around_what_is_there(frame: Work) -> None:
     frame.npm("@acme/ui", {"dependencies": needs})
     assert plan(frame)["notAffected"][0]["repository"] == "@acme/ui"
     frame.npm("@acme/ui", {"dependencies": {**needs, "hooks": "*"}})
-    unsure = plan(frame)["notCertain"][0]
-    assert unsure["repository"] == "@acme/ui"
-    assert "asks for frame ^19.0.0 and could end up next to 18.3.0" in unsure["doubts"][0]
+    held = plan(frame)["heldBack"][0]
+    assert (held["repository"], held["alsoWithoutTheWish"]) == ("@acme/ui", True)
 
 
 def test_a_package_stays_where_it_sees_its_peers(frame: Work) -> None:
@@ -412,7 +415,7 @@ def test_tells_when_an_older_release_is_needed_after_one_of_our_own(frame: Work)
     assert "needs @acme/ui 1.0.0 then, npm takes 1.1.0 by itself" in frame.plan(to=WISH).stdout
 
 
-def test_packages_that_contradict_each_other_at_the_top_are_not_certain(frame: Work) -> None:
+def test_packages_that_contradict_each_other_at_the_top_are_refused(frame: Work) -> None:
     """Ui brings frame, hooks and the icons of hooks want different ones. npm stops there."""
     meta = {"peerDependenciesMeta": {"frame": {"optional": True}}}
     frame.npm_package("icons", {"1.0.0": {"peerDependencies": {"frame": "^19.0.0"}, **meta}})
@@ -421,4 +424,20 @@ def test_packages_that_contradict_each_other_at_the_top_are_not_certain(frame: W
     frame.npm_package("a", {"1.0.0": {"dependencies": {"frame": ">=18"}}})
     frame.npm("@acme/form", {"dependencies": {"a": "*", "hooks": "*"}})
     found = plan(frame)
-    assert [one["repository"] for one in found["notCertain"]] == ["@acme/form"]
+    assert [one["repository"] for one in found["heldBack"]] == ["@acme/form"]
+
+
+def test_a_set_that_npm_refuses_is_not_called_ready(work: Work) -> None:
+    """The peer of d on core 3 is optional, and npm still stops at it, with b asking for core 2."""
+    work.npm_package("core", {"2.0.0": {}, "3.0.0": {}})
+    work.npm_package("b", {"1.0.0": {"peerDependencies": {"core": "^2.0.0"}}})
+    optional = {
+        "peerDependencies": {"core": "3.x"},
+        "peerDependenciesMeta": {"core": {"optional": True}},
+    }
+    work.npm_package("d", {"3.0.0": optional})
+    needs = {"core": ">=2.0.0", "b": "^1.0.0", "d": ">=1.0.0"}
+    work.npm_package("r0", {"1.0.0": {"dependencies": needs}})
+    work.npm("@acme/app", {"dependencies": {"core": "^2.0.0", "r0": "^1.0.0"}})
+    found = plan(work, to="core:^3.0.0")
+    assert "@acme/app" not in steps(found)

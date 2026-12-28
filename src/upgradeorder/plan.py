@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from upgradeorder.arborist import Node
 from upgradeorder.attempt import Edit, Goal, Impossible, Possible, Subject, attempt, wished_edits
 from upgradeorder.model import (
     BESIDE,
@@ -23,7 +24,7 @@ from upgradeorder.model import (
     without_extra,
 )
 from upgradeorder.read.pnpm import FILE as CATALOG_FILE
-from upgradeorder.resolve import Installed, Stuck, resolve
+from upgradeorder.resolve import Installed, Stuck, install, resolve
 from upgradeorder.rules.base import RuleError, Rules
 from upgradeorder.scan import published
 from upgradeorder.solver import Fact, Relation
@@ -65,6 +66,7 @@ class Move:
     lowest_runtime: str | None = None
     refused_there: bool = False
     unfinished: tuple[tuple[str, str], ...] = ()
+    shared: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -325,8 +327,35 @@ class Planner:
         self.explain(list(waiting))
         if self.rules.nested:
             self.look_back()
+            self.name_shared_lines()
         self.plan.left_alone = tuple(name for name in self.plan.left_alone if name in self.used())
         return self.plan
+
+    def name_shared_lines(self) -> None:
+        """A line in a catalog changes for every member, also for the ones that cannot go yet."""
+        later = {self.key(one.repository) for one in self.plan.blocked}
+        later |= {self.key(one.repository) for one in self.plan.unsure}
+        for place in reversed(range(len(self.plan.waves))):
+            wave = self.plan.waves[place]
+            self.plan.waves[place] = tuple(
+                replace(move, shared=self.sharing(move, later)) for move in wave
+            )
+            later |= {self.key(move.repository) for move in wave}
+
+    def sharing(self, move: Move, others: set[str]) -> tuple[tuple[str, str], ...]:
+        lines = {
+            (edit.requirement.name, edit.requirement.constraint, edit.requirement.file)
+            for edit in move.edits
+            if edit.requirement.file == CATALOG_FILE
+        }
+        return tuple(
+            (self.repositories[other].name, CATALOG_FILE)
+            for other in sorted(others - {self.key(move.repository)})
+            if self.repositories[other].catalog == move.repository.catalog
+            and any(
+                (one.name, one.constraint, one.file) in lines for one in self.requirements[other]
+            )
+        )
 
     def look_back(self) -> None:
         """npm does not search, so a release of our own can get in the way of a repository that
@@ -393,7 +422,11 @@ class Planner:
         if self.rules.runtime in self.goal.targets:
             return True
         reached = {name}
-        waiting = [requirement.name for requirement in self.requirements[name]]
+        waiting = [
+            requirement.name
+            for requirement in self.requirements[name]
+            if self.rules.nested or not requirement.optional
+        ]
         while waiting:
             if (one := waiting.pop()) in reached:
                 continue
@@ -583,7 +616,7 @@ class Planner:
             doubts=(*self.doubts[name], *result.installed.doubts),
             held=result.installed.held,
             beside=self.outside_wish(result.installed),
-            behind=self.can_stay_behind(result),
+            behind=self.can_stay_behind(result, released or self.released),
             locked=tuple(one for one in self.fellows.get(name, ()) if one != name),
             extensions=self.new_extensions(name, before, result.installed),
             left_out=self.for_other_systems(result),
@@ -596,15 +629,28 @@ class Planner:
             ),
         )
 
-    def can_stay_behind(self, result: Possible) -> tuple[tuple[str, str, str], ...]:
-        """Where npm can take an older version, because the wider range allows that as well.
-
-        It does so when something below needs the older one and nothing at the top objects.
-        """
+    def can_stay_behind(
+        self, result: Possible, released: frozenset[str]
+    ) -> tuple[tuple[str, str, str], ...]:
+        """Where npm takes an older version with the wider range, or stops because of it."""
+        if not self.rules.nested:
+            return ()
         installed = result.installed
+        held = {name: version for name, version, _ in installed.held}
+        needs = tuple(
+            replace(one, constraint=held.pop(one.name, one.constraint))
+            for one in result.requirements
+        )
+        needs += tuple(Requirement(name, at, Kind.DEVELOPMENT) for name, at in held.items())
+        answer = install(self.universe, released, needs)
         found = []
         for name, wish in self.goal.targets.items():
             now = installed.versions.get(name)
+            if now and isinstance(answer, Node):
+                taken = answer.children.get(name)
+                if taken and not self.rules.allows(wish, taken.version):
+                    found.append((name, taken.version, wish))
+                continue
             asked = [one.constraint for one in result.requirements if one.name == name]
             asked += [
                 one.constraint
@@ -612,16 +658,16 @@ class Planner:
                 for one in self.asked(other, version)
                 if one.name == name and one.kind == Kind.PEER
             ]
+            entry = self.universe.entries[name]
             older = [
                 version
-                for one, version in installed.below
-                if one == name
-                and version != now
+                for version in entry.versions
+                if version not in {now, entry.planned, UNKNOWN}
                 and not self.rules.allows(wish, version)
                 and all(self.allows(constraint, version) for constraint in asked)
             ]
-            if now and older and self.rules.nested:
-                found.append((name, self.rules.ordered(older)[-1], wish))
+            if now and older:
+                found.append((name, older[-1], wish))
         return tuple(found)
 
     def allows(self, constraint: str, version: str) -> bool:
@@ -766,7 +812,11 @@ class Planner:
 
     def explain(self, names: list[str]) -> None:
         """Parts what is left into what is not known and what is certainly in the way."""
-        unsure = self.supporting(names, guess=True)
+        unsure = self.supporting(names)
+        before = self.released
+        self.released |= unsure.keys()
+        unsure |= self.supporting([name for name in names if name not in unsure], guess=True)
+        self.released = before
         for name, result in unsure.items():
             self.plan.unsure.append(self.move(name, result, unsure=True))
         held = [name for name in names if name not in unsure]

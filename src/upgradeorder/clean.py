@@ -37,6 +37,11 @@ def clean(text: str) -> str:
     text = TOKEN.sub("***", text)
     if len(text) > LONGEST:
         text = f"{text[:LONGEST]}... ({length} characters)"
+    return visible(text)
+
+
+def visible(text: str) -> str:
+    """The whole text, with every sign that is not seen or that steers written out."""
     return "".join(
         f"\\u{{{ord(sign):x}}}"
         if unicodedata.category(sign) in HIDDEN or (sign.isspace() and sign != " ")

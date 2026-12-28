@@ -225,8 +225,8 @@ def test_the_plan_tells_how_to_know_more(work: Work, registry: Registry) -> None
     fetch(work, registry, "--yes")
     arguments = ("plan", work.top, "--data", work.data, "--to", "frame/*:^8.0")
     text = work.run(*arguments).stdout
-    hint = "same owner as a repository here. Ask for it with: fetch --include acme/text"
-    assert f"not enough is known about acme/text: {hint}\n" in text
+    assert "not enough is known about acme/text: same owner as a repository here\n" in text
+    assert f"--composer-registry {registry.address} --include acme/text\n" in text
     assert "not enough is known about other/gone: not there\n" in text
     why = json.loads(work.run(*arguments, "--json").stdout)["plans"][0]["whyNoData"]
     assert why == {"acme/text": "same owner as a repository here", "other/gone": "not there"}
