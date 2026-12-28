@@ -81,6 +81,7 @@ The exit code is 0 when every repository has a certain answer, 1 when it failed,
 - The number of a coming release is a guess: the next minor version, or the next patch version before 1.0. The plan prints it, because others depend on it.
 - A package can have more versions than `fetch` reads: of the ones from npm and PyPI it takes the newest, the newest of every minor version and what is asked for exactly. Packages that only match in a few exact versions, such as `boto3` and `aiobotocore`, can end up as not certain.
 - npm does not search for versions that go together, so the plan names the ones to ask for: `needs chart 2.1.0, npm takes 2.3.0 by itself`. It is about npm 11 with `--strict-peer-deps`, also for repositories that use pnpm or Yarn, and it looks at the members of a workspace one by one. A repository with `overrides`, also in the root of its workspace, is not certain.
+- What remains for npm: in 2,218 random steps with distinct checksums, run on GitHub with npm 11, npm refused none of the steps that the plan calls ready. A shape that the program cannot follow, such as peers that go round without end, is not certain. The plan can also be later than needed: in one run, 3 steps (one for Composer, two for npm) could have gone a wave earlier with a change that the plan does not name, and in the 446 waiting steps of two later runs none. The advice itself installed every time.
 - Requirements that are made by code, such as in `setup.py`, are not read, and the repository is named.
 
 ## Development

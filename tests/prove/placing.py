@@ -111,7 +111,11 @@ def main() -> int:
                 if said is None:
                     file = world.directory / "try" / "package-lock.json"
                     content = json.loads(file.read_text())["packages"]
-                    real = {place: one["version"] for place, one in content.items() if place}
+                    real = {
+                        place: one["version"]
+                        for place, one in content.items()
+                        if place and "version" in one
+                    }
                 if found is None:
                     counts["not followed"] += 1
                     continue
