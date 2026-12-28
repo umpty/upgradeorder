@@ -25,7 +25,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        proof: [rules, composer, npm, python, workspace]
+        proof: [rules, composer, npm, python, workspace, placing]
+        part: [0]
+        include:
+          - { proof: npm, part: 1 }
+          - { proof: npm, part: 2 }
+          - { proof: npm, part: 3 }
+          - { proof: placing, part: 1 }
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -37,8 +43,9 @@ jobs:
           enable-cache: false
       - run: make bench
         if: matrix.proof == 'rules'
-      - run: make prove-${{ matrix.proof }} WORLDS="$WORLDS" SEED="$SEED"
+      - run: make prove-${{ matrix.proof }} WORLDS="$WORLDS" SEED="$((SEED + PART * 1000))"
         env:
+          PART: ${{ matrix.part }}
           WORLDS: ${{ inputs.worlds || 80 }}
           SEED: ${{ inputs.seed || 0 }}
     env:

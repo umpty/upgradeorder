@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from upgradeorder.arborist import Node
 from upgradeorder.attempt import Edit, Goal, Impossible, Possible, Subject, attempt, wished_edits
 from upgradeorder.model import (
     BESIDE,
@@ -23,7 +24,7 @@ from upgradeorder.model import (
     without_extra,
 )
 from upgradeorder.read.pnpm import FILE as CATALOG_FILE
-from upgradeorder.resolve import Installed, Stuck, resolve
+from upgradeorder.resolve import Installed, Stuck, install, resolve
 from upgradeorder.rules.base import RuleError, Rules
 from upgradeorder.scan import published
 from upgradeorder.solver import Fact, Relation
@@ -583,7 +584,7 @@ class Planner:
             doubts=(*self.doubts[name], *result.installed.doubts),
             held=result.installed.held,
             beside=self.outside_wish(result.installed),
-            behind=self.can_stay_behind(result),
+            behind=self.can_stay_behind(result, released or self.released),
             locked=tuple(one for one in self.fellows.get(name, ()) if one != name),
             extensions=self.new_extensions(name, before, result.installed),
             left_out=self.for_other_systems(result),
@@ -596,15 +597,28 @@ class Planner:
             ),
         )
 
-    def can_stay_behind(self, result: Possible) -> tuple[tuple[str, str, str], ...]:
-        """Where npm can take an older version, because the wider range allows that as well.
-
-        It does so when something below needs the older one and nothing at the top objects.
-        """
+    def can_stay_behind(
+        self, result: Possible, released: frozenset[str]
+    ) -> tuple[tuple[str, str, str], ...]:
+        """Where npm takes an older version with the wider range, or stops because of it."""
+        if not self.rules.nested:
+            return ()
         installed = result.installed
+        held = {name: version for name, version, _ in installed.held}
+        needs = tuple(
+            replace(one, constraint=held.pop(one.name, one.constraint))
+            for one in result.requirements
+        )
+        needs += tuple(Requirement(name, at, Kind.DEVELOPMENT) for name, at in held.items())
+        answer = install(self.universe, released, needs)
         found = []
         for name, wish in self.goal.targets.items():
             now = installed.versions.get(name)
+            if now and isinstance(answer, Node):
+                taken = answer.children.get(name)
+                if taken and not self.rules.allows(wish, taken.version):
+                    found.append((name, taken.version, wish))
+                continue
             asked = [one.constraint for one in result.requirements if one.name == name]
             asked += [
                 one.constraint
@@ -612,16 +626,16 @@ class Planner:
                 for one in self.asked(other, version)
                 if one.name == name and one.kind == Kind.PEER
             ]
+            entry = self.universe.entries[name]
             older = [
                 version
-                for one, version in installed.below
-                if one == name
-                and version != now
+                for version in entry.versions
+                if version not in {now, entry.planned, UNKNOWN}
                 and not self.rules.allows(wish, version)
                 and all(self.allows(constraint, version) for constraint in asked)
             ]
-            if now and older and self.rules.nested:
-                found.append((name, self.rules.ordered(older)[-1], wish))
+            if now and older:
+                found.append((name, older[-1], wish))
         return tuple(found)
 
     def allows(self, constraint: str, version: str) -> bool:

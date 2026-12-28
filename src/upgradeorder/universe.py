@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 
+from upgradeorder.arborist import Told
 from upgradeorder.model import BESIDE, Kind, Package, Release, Requirement, without_extra
 from upgradeorder.rules.base import RuleError, Rules
 from upgradeorder.solver import ABSENT, Fact, Relation, Rule
@@ -63,6 +64,9 @@ class Universe:
         self.not_understood: set[str] = set()
         self.conditions: dict[tuple[str, str], int] = {}
         self.starts: dict[tuple[str, int, bool], int] = {}
+        self.installs: dict[
+            tuple[Requirement, ...], list[tuple[dict[str, Release | None], Told]]
+        ] = {}
         self.pins = {*rules.pins, *pins} - set(rules.runtimes)
         self.add_entry(
             Package(rules.runtime, {text: Release(text) for text in (*rules.runtimes, *self.pins)}),
