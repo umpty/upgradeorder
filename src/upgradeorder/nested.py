@@ -190,7 +190,8 @@ class Tree:
 
     def is_still_there(self, node: Node) -> bool:
         """Another version can have taken its place since."""
-        return node.place[-1].copies[node.name].version == node.release.version
+        there = node.place[-1].copies.get(node.name)
+        return there is not None and there.version == node.release.version
 
     def look_again(self, node: Node) -> None:
         """What came later can be in sight of a package that it does not go with."""
