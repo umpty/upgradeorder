@@ -41,7 +41,7 @@ class Packagist:
             raise WebError(f"the answer about {name} {error}") from error
         return package
 
-    def choose(self, versions: list[str]) -> list[str]:
+    def choose(self, _package: Package, versions: list[str]) -> list[str]:
         return versions
 
     def needs(self, package: Package, version: str) -> Release | None:

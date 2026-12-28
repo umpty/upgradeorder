@@ -119,6 +119,9 @@ class ComposerWorld:
                     if other not in self.files:
                         values.get(part, {}).pop(other, None)
 
+    def surprise(self, _name: str, _values: Json, _released: Published, _step: Json) -> None:
+        """The wish is all that Composer finds here, as with the option in the README."""
+
     def close(self) -> None:
         """Composer reads its packages from a file, so nothing was started."""
 

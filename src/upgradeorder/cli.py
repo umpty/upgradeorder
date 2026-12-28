@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import sys
+import warnings
 from collections.abc import Iterable, Iterator
 from importlib.metadata import version
 from pathlib import Path
@@ -104,7 +105,7 @@ def arguments() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="pattern",
-        help="also ask about these names, which have the same owner as a repository here",
+        help="also ask about these names, which look private",
     )
     fetch.add_argument(
         "--exclude", action="append", default=[], metavar="pattern", help="never ask these names"
@@ -209,11 +210,11 @@ def given(options: argparse.Namespace, ecosystem: str) -> str:
 
 
 def name_lines(names: Names, address: str) -> Iterator[str]:
-    yield f"{len(names.asked)} names for {address}"
+    yield f"{len(names.asked)} names for {clean(address)}"
     yield from (f"  {clean(name)}" for name in names.asked)
     if names.kept:
         yield f"{len(names.kept)} names are not sent"
-        yield from (f"  {clean(name)}: {why}" for name, why in names.kept.items())
+        yield from (f"  {clean(name)}: {clean(why)}" for name, why in names.kept.items())
 
 
 def agreed() -> bool:
@@ -307,6 +308,7 @@ def run() -> int:
 def main() -> int:
     if sys.stdout is None:
         sys.exit(f"{PROGRAM}: there is no standard output")
+    warnings.simplefilter("ignore", SyntaxWarning)
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
     try:

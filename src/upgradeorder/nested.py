@@ -134,6 +134,7 @@ class Tree:
         self.findings = Findings()
         self.waiting: list[tuple[int, tuple[int, ...], int, Node]] = []
         self.nodes: list[Node] = []
+        self.names: set[str] = set()
         self.count = 0
 
     def build(self, names: Iterable[str]) -> Findings:
@@ -150,9 +151,11 @@ class Tree:
                 break
             if self.is_still_there(node):
                 self.fill(node)
+        self.names = {name for name, _ in self.findings.versions}
         for node in self.nodes:
             if self.is_still_there(node):
                 self.look_again(node)
+                self.look_beside(node)
         return self.findings
 
     def is_still_there(self, node: Node) -> bool:
@@ -297,6 +300,32 @@ class Tree:
                 return False, why
         fits, more = self.suits_others(name, version, directory)
         return fits, why | more
+
+    def look_beside(self, node: Node) -> None:
+        """npm can try a package first beside others that contradict each other about it, and stop.
+
+        That the package ended up lower here is no proof that it does so there.
+        """
+        directory = node.place[-1]
+        for peer in self.peers(node.name, node.release.version):
+            others = directory.askers.get(peer.name, set())
+            if peer.name in directory.copies or peer.name not in self.names:
+                continue
+            for other in sorted(others & directory.copies.keys()):
+                for one in self.peers(other, directory.copies[other].version):
+                    both = self.universe.mask(peer.name, peer.constraint)
+                    if one.name == peer.name and not both & self.universe.mask(
+                        one.name, one.constraint
+                    ):
+                        text = (
+                            f"{node.name} {node.release.version} and {other} do not agree about "
+                            f"{peer.name}, and npm can put them next to it"
+                        )
+                        why = directory.reason(other)
+                        if other in self.chosen and directory is self.top:
+                            version = directory.copies[other].version
+                            why |= {Test(other, f"{SAME}{version}", fits=True)}
+                        self.note(node, not_known(text=text), why)
 
     def suits_others(self, name: str, version: str, directory: Directory) -> tuple[bool, Why]:
         """Whether nothing in a directory has a peer that this would not fit.

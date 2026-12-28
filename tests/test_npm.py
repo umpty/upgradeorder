@@ -60,6 +60,7 @@ def test_a_peer_below_a_dependency_is_in_the_way(frame: Work) -> None:
             "other": "frame",
             "constraint": "^18.0.0",
             "through": ["chart"],
+            "member": None,
         }
     ]
 
@@ -394,3 +395,30 @@ def test_a_shared_peer_is_compared_with_what_npm_took_for_the_set(frame: Work) -
     frame.npm_package("hooks", {"1.0.0": hooks})
     frame.npm("@acme/shop", {"dependencies": {**CORE, "chart": "~1.0.0", "hooks": "*"}})
     assert steps(plan(frame)) == {}
+
+
+def test_tells_when_an_older_release_is_needed_after_one_of_our_own(frame: Work) -> None:
+    """The new ui allows dom 19 as well. npm takes that and then stops at table, below site."""
+    new = {"peerDependencies": {"frame": "^19.0.0"}}
+    frame.npm_package("dom", {"18.0.0": {"peerDependencies": CORE}, "19.0.0": new})
+    peers = {"peerDependencies": {**CORE, "dom": ">=18"}}
+    frame.npm_package("table", {"1.0.0": {}, "1.1.0": peers})
+    needs = {"frame": "^18.0.0 || ^19.0.0", "dom": "^18.0.0", "table": "^1.0.0"}
+    frame.npm("@acme/ui", {"dependencies": needs}, "v1.0.0")
+    frame.npm("@acme/site", {"dependencies": {"@acme/ui": "^1.0.0"}})
+    held = plan(frame)["heldBack"][0]
+    assert (held["repository"], held["onlyAfterTheseReleases"]) == ("@acme/site", True)
+    assert held["holds"] == [{"package": "@acme/ui", "at": "1.0.0", "insteadOf": "1.1.0"}]
+    assert "needs @acme/ui 1.0.0 then, npm takes 1.1.0 by itself" in frame.plan(to=WISH).stdout
+
+
+def test_packages_that_contradict_each_other_at_the_top_are_not_certain(frame: Work) -> None:
+    """Ui brings frame, hooks and the icons of hooks want different ones. npm stops there."""
+    meta = {"peerDependenciesMeta": {"frame": {"optional": True}}}
+    frame.npm_package("icons", {"1.0.0": {"peerDependencies": {"frame": "^19.0.0"}, **meta}})
+    needs = {"dependencies": {"icons": "*"}, "peerDependencies": CORE, **meta}
+    frame.npm_package("hooks", {"1.0.0": needs})
+    frame.npm_package("a", {"1.0.0": {"dependencies": {"frame": ">=18"}}})
+    frame.npm("@acme/form", {"dependencies": {"a": "*", "hooks": "*"}})
+    found = plan(frame)
+    assert [one["repository"] for one in found["notCertain"]] == ["@acme/form"]

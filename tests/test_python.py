@@ -269,7 +269,7 @@ def test_members_of_a_workspace_use_each_other_as_they_are(django: Work) -> None
     found = plan(django)
     assert found["notCertain"] == []
     waves = [[one["repository"] for one in wave["repositories"]] for wave in found["waves"]]
-    assert waves == [["acme-ui"], names]
+    assert [sorted(wave) for wave in waves] == [["acme-ui", *names]]
 
 
 def test_what_depends_on_something_uncertain_says_so(django: Work) -> None:

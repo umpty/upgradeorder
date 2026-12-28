@@ -64,6 +64,9 @@ class World(Protocol):
     def possible(self, name: str, released: Published, /) -> Iterator[Json]:
         """The files that a repository could have after changes that it can make by itself."""
 
+    def surprise(self, name: str, values: Json, released: Published, step: Json, /) -> str | None:
+        """What the package manager does with the plan that the plan does not say."""
+
     def close(self) -> None:
         """Stops what the world started."""
 
@@ -98,6 +101,9 @@ class Follower:
             self.before = dict(self.released)
             self.released |= fresh
         for one in plan["heldBack"]:
+            if one["onlyAfterTheseReleases"]:
+                self.check_later(one)
+                continue
             self.counts["held back"] += 1
             if self.can_go(one, self.released):
                 self.wrong.append(f"{one['repository']} is not held back")
@@ -107,6 +113,17 @@ class Follower:
             if self.stays(name, {}) and not self.stays(name, self.released):
                 self.wrong.append(f"{one['repository']} is affected")
         self.counts["not certain"] += len(plan["notCertain"])
+
+    def check_later(self, one: Json) -> None:
+        """It works today, not after the releases, and then again with the versions of the plan."""
+        name = one["repository"]
+        self.counts["breaks later"] += 1
+        if not self.stays(name, {}) or self.stays(name, self.released):
+            self.wrong.append(f"{name} does not break")
+        asked = {"rootVersion": None, "versions": {}, "holds": one["holds"], "runtime": ""}
+        values = self.world.files[name]
+        if one["holds"] and (said := self.world.refusal(name, values, self.released, asked)):
+            self.wrong.append(f"{name} breaks also with the versions of the plan: {said}")
 
     def after(self, step: Json, changes: list[Json]) -> Json:
         return self.world.edited(self.world.files[step["repository"]], changes)
@@ -119,6 +136,8 @@ class Follower:
         said = self.world.refusal(name, self.after(step, step["changes"]), available, step)
         if said:
             self.wrong.append(f"{name} cannot go in wave {wave}: {said}")
+        elif said := self.world.surprise(name, self.after(step, step["changes"]), available, step):
+            self.wrong.append(f"{name} in wave {wave}: {said}")
         if group:
             self.counts["together"] += 1
             if self.can_go(step, self.released):
@@ -162,14 +181,16 @@ class Follower:
         )
 
 
-def main(make: Callable[[int, Path], World]) -> int:
+def main(make: Callable[[int, Path], World], cases: int = 0) -> int:
+    """Follows the cases that are written down, numbered down from -1, and then random worlds."""
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--worlds", type=int, default=30)
     parser.add_argument("--seed", type=int, default=0)
     options = parser.parse_args()
     counts: Counter[str] = Counter()
     failures = 0
-    for seed in range(options.seed, options.seed + options.worlds):
+    seeds = [*range(-cases, 0), *range(options.seed, options.seed + options.worlds)]
+    for seed in seeds:
         with tempfile.TemporaryDirectory() as directory:
             place = Path(directory).resolve()
             world = make(seed, place)
@@ -183,5 +204,5 @@ def main(make: Callable[[int, Path], World]) -> int:
         for line in follower.wrong:
             failures += 1
             print(f"world {seed}: {line}", flush=True)
-    print(options.worlds, "worlds", dict(counts), failures, "wrong")
+    print(len(seeds), "worlds", dict(counts), failures, "wrong")
     return 1 if failures else 0

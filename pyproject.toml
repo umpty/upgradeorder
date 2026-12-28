@@ -12,6 +12,7 @@ classifiers = [
 ]
 dependencies = [
     "packaging>=26.4",
+    "pyyaml>=6.0",
 ]
 
 [project.urls]
@@ -28,6 +29,7 @@ dev = [
     "pytest>=9",
     "pytest-cov>=7.1",
     "ruff>=0.17",
+    "types-pyyaml>=6.0.12.20261220",
 ]
 licenses = ["pip-licenses>=6"]
 

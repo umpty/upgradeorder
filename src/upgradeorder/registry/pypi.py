@@ -16,6 +16,7 @@ ADDRESS = "https://pypi.org"
 SIMPLE = "application/vnd.pypi.simple.v1+json"
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 RULES = PythonRules()
+MOST_TRIALS = 3
 
 
 @dataclass(frozen=True)
@@ -33,12 +34,18 @@ class PyPI:
             return None
         try:
             versions = [one for one in items(answer, "versions") if isinstance(one, str)]
+            files = items(answer, "files")
         except ReadError as error:
             raise WebError(f"the answer about {name} {error}") from error
-        return Package(name, unread=RULES.ordered(versions))
+        return Package(name, unread=without_old_trials(versions), raw=pythons(files))
 
-    def choose(self, versions: list[str]) -> list[str]:
-        return choose(versions, RULES.stability)
+    def choose(self, package: Package, versions: list[str]) -> list[str]:
+        """Also the newest version for every range of Python, because older ones need those."""
+        chosen = {*choose(versions, RULES.stability)}
+        newest = {package.raw.get(one): one for one in versions if RULES.stability(one)}
+        chosen |= {one for python, one in newest.items() if python is not None}
+        chosen |= {one for one in versions if not RULES.stability(one)}
+        return [one for one in versions if one in chosen]
 
     def needs(self, package: Package, version: str) -> Release | None:
         address = f"{self.address}/pypi/{quote(package.name)}/{quote(version)}/json"
@@ -51,6 +58,28 @@ class PyPI:
             return Release(version, found.requirements, deprecated=is_withdrawn(answer, info))
         except ReadError, WebError:
             return None
+
+
+def without_old_trials(versions: list[str]) -> list[str]:
+    """The versions in order. Of the unfinished ones only the last that nothing came after."""
+    ordered = RULES.ordered(versions)
+    last = max((place for place, one in enumerate(ordered) if RULES.stability(one)), default=-1)
+    finished = [one for one in ordered[: last + 1] if RULES.stability(one)]
+    return finished + ordered[last + 1 :][-MOST_TRIALS:]
+
+
+def pythons(files: list[object]) -> dict[str, object]:
+    """For which Python each version is, as far as the names of the files tell the version."""
+    found: dict[str, object] = {}
+    for file in files:
+        if isinstance(file, dict) and isinstance(asked := file.get("requires-python"), str):
+            parts = str(file.get("filename")).split("-")
+            if str(file.get("filename")).endswith(".whl") and len(parts) > 1:
+                found[parts[1]] = asked
+            else:
+                bare = str(file.get("filename")).removesuffix(".tar.gz").removesuffix(".zip")
+                found[bare.rsplit("-", 1)[-1]] = asked
+    return found
 
 
 def is_withdrawn(answer: Mapping[str, object], info: Mapping[str, object]) -> bool:

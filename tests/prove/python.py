@@ -116,7 +116,8 @@ def externals(rng: random.Random) -> Published:
                     values["extras"] = {"fast": [f"frame{range_for(rng, newest)}"]}
                 if rng.random() < 0.15:
                     values["requires-python"] = rng.choice([">=3.10", "<3.13", ">=3.9,<3.12"])
-                found[name][f"{major}.{minor}.0"] = values
+                trial = "rc1" if rng.random() < 0.08 else ""
+                found[name][f"{major}.{minor}.0{trial}"] = values
     return found
 
 
@@ -164,6 +165,9 @@ class PythonWorld:
             self.files[name] = values
             versions = ["1.0.0", "1.1.0"][: rng.randint(1, 2)]
             self.published[name] = dict.fromkeys(versions, values)
+
+    def surprise(self, _name: str, _values: Json, _released: Published, _step: Json) -> None:
+        """The wish is given to uv as a limit, as the README tells to do."""
 
     def close(self) -> None:
         self.index.shutdown()
@@ -265,7 +269,7 @@ def loosened(line: str) -> str:
     return f"{name}>={lowest[2:].removesuffix('.*')}" if lowest else name
 
 
-COMPILE = "pip compile --no-config --no-build --no-cache --no-header --quiet --prerelease=disallow"
+COMPILE = "pip compile --no-config --no-build --no-cache --no-header --quiet"
 
 if __name__ == "__main__":
     sys.exit(main(PythonWorld))

@@ -136,6 +136,62 @@ def write(directory: Path, values: Json) -> None:
     (directory / "package.json").write_text(json.dumps(text, indent=2))
 
 
+def peers(optional: bool = False, **names: str) -> Json:
+    values: Json = {"peerDependencies": names}
+    if optional:
+        values["peerDependenciesMeta"] = {name: {"optional": True} for name in names}
+    return values
+
+
+def needs(**names: str) -> Json:
+    return {"dependencies": names}
+
+
+MAJORS: dict[str, Json] = {"2.0.0": {}, "2.1.0": {}, "3.0.0": {}, "3.1.0": {}}
+OLD, NEW = peers(frame="^2.0.0"), peers(frame="^3.0.0")
+MAYBE_OLD, MAYBE_NEW = peers(optional=True, frame="^2.0.0"), peers(optional=True, frame="^3.0.0")
+CASES: list[tuple[dict[str, dict[str, Json]], dict[str, str]]] = [
+    ({"two": {"1.0.0": needs(frame="~2.0.0", c="~1.0.0")}, "c": {"1.0.0": OLD}}, {"two": "*"}),
+    (
+        {
+            "icons": {"2.0.0": MAYBE_NEW},
+            "hooks": {"1.0.0": MAYBE_OLD},
+            "two": {"1.0.0": needs(frame="^2.0.0")},
+        },
+        {"icons": "*", "hooks": "*", "two": "*"},
+    ),
+    (
+        {"icons": {"2.0.0": MAYBE_NEW}, "ui": {"1.0.0": needs(frame="^2.0.0", icons="*")}},
+        {"ui": "*"},
+    ),
+    ({"icons": {"2.0.0": NEW}, "ui": {"1.0.0": needs(frame="^2.0.0", icons="*")}}, {"ui": "*"}),
+    (
+        {
+            "icons": {"1.0.0": {}, "2.0.0": peers(chart="^1.0.0")},
+            "chart": {"1.0.0": {}, "1.2.0": peers(icons="^1.0.0")},
+            "form": {"1.0.0": needs(icons="~2.0.0")},
+        },
+        {"chart": "1.0.0", "form": "*"},
+    ),
+    (
+        {
+            "chart": {"1.0.0": {}, "1.2.0": MAYBE_OLD},
+            "table": {"1.0.0": peers(chart="^1.0.0")},
+            "hooks": {"1.0.0": peers(frame=">=2") | needs(table="*")},
+        },
+        {"chart": "~1.0.0", "hooks": "*"},
+    ),
+    (
+        {
+            "icons": {"1.0.0": NEW, "2.0.0": {}},
+            "table": {"1.0.0": OLD},
+            "site": {"1.0.0": needs(frame=">=2", icons="^1.0.0", table="*")},
+        },
+        {"icons": "^2.0.0", "site": "*"},
+    ),
+]
+
+
 class NpmWorld:
     def __init__(self, seed: int, directory: Path) -> None:
         self.runtimes = [""]
@@ -147,6 +203,13 @@ class NpmWorld:
         self.packages = externals(rng)
         self.files: dict[str, Json] = {}
         self.published: Published = {}
+        if seed < 0:
+            others, asked = CASES[seed]
+            self.packages = {"frame": MAJORS, **others}
+            values: Json = {"name": "@acme/shop", "devDependencies": {}, "peerDependencies": {}}
+            self.files["@acme/shop"] = values | needs(frame="^2.0.0", **asked)
+            self.published["@acme/shop"] = {}
+            return
         names = LOCALS[: rng.randint(3, len(LOCALS))]
         for name in names:
             values = local(rng, name)
@@ -194,6 +257,23 @@ class NpmWorld:
         wish = f"*frame*:{WISH}"
         return [str(self.directory / "work"), "--data", str(data), "--to", wish]
 
+    def surprise(self, _name: str, values: Json, _released: Published, step: Json) -> str | None:
+        """With the wider range of the plan npm can take another version than the wished one."""
+        asked = copied(values)
+        for held in step["holds"]:
+            part = next((one for one in PARTS if held["package"] in asked[one]), "devDependencies")
+            asked[part][held["package"]] = held["at"]
+        told = {(one["package"], one["at"]) for one in step["canStayBehind"]}
+        if said := self.install(asked):
+            return None if told else f"with its own range npm says {said}"
+        content = json.loads((self.directory / "try" / "package-lock.json").read_text())
+        for name in FRAME:
+            taken = content["packages"].get(f"node_modules/{name}", {}).get("version")
+            is_wished = not taken or RULES.allows(WISH, taken)
+            if name in step["versions"] and not is_wished and (name, taken) not in told:
+                return f"npm quietly takes {name} {taken}"
+        return None
+
     def refusal(self, _name: str, values: Json, released: Published, step: Json) -> str | None:
         self.registry.packages = {}
         for source in (self.packages, self.published, released):
@@ -205,9 +285,6 @@ class NpmWorld:
                     for number, content in versions.items()
                 }
                 self.registry.packages.setdefault(package, {}).update(visible)
-        place = self.directory / "try"
-        place.mkdir(exist_ok=True)
-        (place / "package-lock.json").unlink(missing_ok=True)
         asked = copied(values)
         wished = set(FRAME) & step["versions"].keys()
         for held in step.get("holds", []):
@@ -223,6 +300,12 @@ class NpmWorld:
                     return f"{one} {constraint} shuts the wish out"
             part = next((part for part in PARTS if one in asked[part]), "devDependencies")
             asked[part][one] = WISH
+        return self.install(asked)
+
+    def install(self, asked: Json) -> str | None:
+        place = self.directory / "try"
+        place.mkdir(exist_ok=True)
+        (place / "package-lock.json").unlink(missing_ok=True)
         write(place, asked)
         address = f"http://127.0.0.1:{self.registry.server_port}/"
         result = quiet(
@@ -286,4 +369,4 @@ PARTS = ("dependencies", "devDependencies", "peerDependencies")
 SECTION = {"require": "dependencies", "development": "devDependencies", "peer": "peerDependencies"}
 
 if __name__ == "__main__":
-    sys.exit(main(NpmWorld))
+    sys.exit(main(NpmWorld, len(CASES)))

@@ -24,6 +24,7 @@ class Question:
     raised: frozenset[int] = frozenset()
     pinned: bool = False
     guess: bool = False
+    trials: bool = False
 
 
 @dataclass(frozen=True)
@@ -193,6 +194,8 @@ def search(
     for name, entry in universe.entries.items():
         runtime = name == universe.rules.runtime
         now = universe.mask(name, raised[name]) if name in raised else -1
+        if universe.rules.falls_back:
+            now &= universe.finished(name)
         solver.add_variable(
             start(universe, question, name), preferred=0 if runtime else now, first=runtime
         )
@@ -245,7 +248,11 @@ def first_rules(universe: Universe, question: Question) -> list[Rule]:
             rules.append(Rule(((entry.index, refused),), fact))
     for place, requirement in enumerate(question.requirements):
         fact = Fact(ROOT, "", requirement.name, requirement.constraint, own=place)
-        extra = above(universe, requirement) if place in question.raised else None
+        extra = (
+            above(universe, requirement, trials=question.trials)
+            if place in question.raised
+            else None
+        )
         if rule := universe.needs({}, requirement, fact, extra):
             rules.append(rule)
     own = universe.entries[question.name]
@@ -260,13 +267,15 @@ def first_rules(universe: Universe, question: Question) -> list[Rule]:
     return rules
 
 
-def above(universe: Universe, requirement: Requirement) -> int:
+def above(universe: Universe, requirement: Requirement, *, trials: bool = False) -> int:
     """The versions that are newer than everything the requirement allows."""
     allowed = universe.mask(requirement.name, requirement.constraint)
     entry = universe.entries[requirement.name]
     best = max(entry.stabilities, default=0)
     finished = sum(
-        1 << place for place, stability in enumerate(entry.stabilities, 1) if stability == best
+        1 << place
+        for place, stability in enumerate(entry.stabilities, 1)
+        if stability == best or trials
     )
     if allowed:
         return finished & ~((1 << allowed.bit_length()) - 1)
@@ -297,7 +306,7 @@ def loaded(universe: Universe, question: Question) -> dict[str, int]:
     found: dict[str, int] = {}
     waiting = []
     for place, need in enumerate(question.requirements):
-        later = above(universe, need) if place in question.raised else 0
+        later = above(universe, need, trials=question.trials) if place in question.raised else 0
         waiting.append((need.name, universe.mask(need.name, need.constraint) | later))
     while waiting:
         name, asked = waiting.pop()

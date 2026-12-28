@@ -3,6 +3,7 @@
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 
 from upgradeorder.model import BESIDE, Kind, Package, Release, Requirement, without_extra
 from upgradeorder.rules.base import RuleError, Rules
@@ -206,14 +207,14 @@ class Universe:
         return self.masks[key]
 
     def fitting(self, entry: Entry, constraint: str) -> int:
-        """An unfinished version only counts by itself when there is nothing else."""
-        only_unfinished = not any(entry.stabilities)
+        """An unfinished version counts when there is nothing else, and for uv as a last resort."""
+        unfinished = self.rules.falls_back or not any(entry.stabilities)
         allowed = 0
         for place, version in enumerate(entry.versions, 1):
             release = entry.releases.get(version)
             withdrawn = release and release.deprecated and not self.rules.nested
             if version == UNKNOWN or (
-                self.rules.allows(constraint, version, unfinished=only_unfinished)
+                self.rules.allows(constraint, version, unfinished=unfinished)
                 and (not withdrawn or constraint == f"=={version}")
             ):
                 allowed |= 1 << place
@@ -235,6 +236,20 @@ class Universe:
                     found |= 1 << place
             self.conditions[key] = found
         return self.conditions[key]
+
+    @cached_property
+    def has_trials(self) -> bool:
+        """Whether an unfinished version can be the only one that works."""
+        return self.rules.falls_back and any(
+            0 in entry.stabilities and any(entry.stabilities) and entry.known
+            for entry in self.entries.values()
+        )
+
+    def finished(self, name: str) -> int:
+        """The versions that are tried first."""
+        stabilities = self.entries[name].stabilities
+        best = max(stabilities, default=0)
+        return sum(1 << place for place, one in enumerate(stabilities, 1) if one == best)
 
     def planned_bit(self, name: str) -> int:
         entry = self.entries[name]
