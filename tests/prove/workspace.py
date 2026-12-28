@@ -9,7 +9,7 @@ import threading
 from collections import Counter
 from pathlib import Path
 
-from tests.prove.follow import Json, git, make_plan, quiet
+from tests.prove.follow import Json, Published, git, make_plan, quiet
 from tests.prove.python import FRAME, OTHERS, WISH, Index, externals, loosened, range_for, split
 
 from upgradeorder.known import Known, save
@@ -19,6 +19,15 @@ from upgradeorder.read.python import release
 MEMBERS = ("part-a", "part-b", "part-c")
 MINORS = range(12, 16)
 type Needs = dict[str, list[str]]
+
+
+def without_upper_limits(packages: Published) -> Published:
+    """uv looks past an upper limit on Python when it locks. The plan does not, as pip does not."""
+    for versions in packages.values():
+        for values in versions.values():
+            if "<" in values.get("requires-python", ""):
+                del values["requires-python"]
+    return packages
 
 
 def needs(rng: random.Random) -> list[str]:
@@ -125,7 +134,7 @@ def main() -> int:
     try:
         for seed in range(options.seed, options.seed + options.worlds):
             rng = random.Random(seed)  # noqa: S311 (repeatable, not secret)
-            index.packages = externals(rng)
+            index.packages = without_upper_limits(externals(rng))
             asked = {name: needs(rng) for name in MEMBERS}
             with tempfile.TemporaryDirectory() as directory:
                 place = Path(directory).resolve()
