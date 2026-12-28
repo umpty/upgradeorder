@@ -1,6 +1,7 @@
 """Names that can be private stay here, and the user always hears which and what to do."""
 
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,10 @@ def test_the_data_is_written_when_every_name_stays_here(work: Work, registry: Re
     result = work.run("plan", work.top, "--data", work.data, "--to", "fw/*:^8.0")
     assert "fetch' first" not in result.stderr
     assert "fw/core: declared to come from https://satis.invalid" in result.stdout
-    assert f"  upgradeorder fetch {work.top} --data {work.data} " in result.stdout
+    start = (
+        f"  upgradeorder fetch {shlex.quote(str(work.top))} --data {shlex.quote(str(work.data))} "
+    )
+    assert start in result.stdout
     assert f"--composer-registry {registry.address} --include fw/core\n" in result.stdout
     document = json.loads(
         work.run("plan", work.top, "--data", work.data, "--to", "fw/*:^8.0", "--json").stdout
@@ -302,3 +306,12 @@ def test_a_list_in_another_directory_is_read(work: Work) -> None:
     plan, code = answers(work, "frame:>=3,<4")
     change = plan["waves"][0]["repositories"][0]["changes"][0]
     assert (change["kind"], change["file"], code) == ("require", "reqs/base.txt", 0)
+
+
+@pytest.mark.parametrize("pattern", ["C:\\\\elsewhere", "\\\\\\\\host\\\\share", "/etc"])
+def test_a_member_pattern_that_leaves_the_repository_on_any_system_is_named(
+    work: Work, pattern: str
+) -> None:
+    (work.npm("app", NPM) / pnpm.FILE).write_text(f"packages:\n  - '{pattern}'\n")
+    result = work.run("fetch", work.top, "--dry-run")
+    assert "has a member outside it" in result.stdout + result.stderr

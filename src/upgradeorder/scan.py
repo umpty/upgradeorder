@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from itertools import islice
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from upgradeorder import git
 from upgradeorder.model import OVERRIDDEN, Kind, Manifest, Problem, Release, Repository
@@ -147,7 +147,7 @@ def members(directory: Path, readers: tuple[Reader, ...], problems: list[Problem
                 for left_out in below(directory, pattern[1:]):
                     found.pop(left_out, None)
                 continue
-            if PurePosixPath(pattern).is_absolute() or ".." in PurePosixPath(pattern).parts:
+            if is_outside(pattern):
                 problems.append(Problem(str(directory), f"has a member outside it: {pattern}"))
                 continue
             for path in below(directory, pattern):
@@ -156,10 +156,16 @@ def members(directory: Path, readers: tuple[Reader, ...], problems: list[Problem
     return list(found)
 
 
+def is_outside(pattern: str) -> bool:
+    """Whether a pattern leads out of the repository, on every system."""
+    posix, windows = PurePosixPath(pattern), PureWindowsPath(pattern)
+    return posix.is_absolute() or bool(windows.drive or windows.root) or ".." in posix.parts
+
+
 def below(directory: Path, pattern: str) -> list[Path]:
     """What a pattern finds below a repository. The repository itself is read anyway."""
     parts = PurePosixPath(pattern).parts
-    if not parts or ".." in parts or PurePosixPath(pattern).is_absolute():
+    if not parts or is_outside(pattern):
         return []
     paths = islice(directory.glob("/".join(parts)), MOST_REPOSITORIES)
     return sorted(
