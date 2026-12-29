@@ -27,9 +27,14 @@ def plan_lines(plan: Plan, answer: Answer) -> Iterator[str]:
     yield f"{clean(str(plan.wish))} ({plan.ecosystem}), {since}"
     if plan.npm.startswith(NOT_CHECKED):
         yield f"Order not checked with npm, because {clean(plan.npm.removeprefix(NOT_CHECKED))}"
+    elif plan.npm == "checked" and plan.npm_version:
+        yield f"Order checked with npm {clean(plan.npm_version)}"
     for number, wave in enumerate(plan.waves, 1):
         yield ""
-        yield f"Wave {number}: {'can go now' if number == 1 else f'after wave {number - 1}'}"
+        when = "can go now" if number == 1 else f"after wave {number - 1}"
+        if plan.npm.startswith(NOT_CHECKED):
+            when += ", if the order is right"
+        yield f"Wave {number}: {when}"
         yield from merged((move.repository.name, list(work(move, plan))) for move in wave)
     if plan.unsure:
         yield ""

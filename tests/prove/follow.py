@@ -80,6 +80,8 @@ def make_plan(directory: Path, options: list[str]) -> Json:
     if result.returncode not in {0, 3, 4}:
         raise SystemExit(f"the plan failed: {result.stderr}")
     plan: Json = json.loads(result.stdout)["plans"][0]
+    if plan.get("orderChecked") not in {"yes", None}:
+        raise SystemExit(f"the plan was not played with npm: {plan.get('orderNotCheckedBecause')}")
     return plan
 
 

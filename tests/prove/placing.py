@@ -22,6 +22,7 @@ from upgradeorder.universe import Universe
 NAMES = ["core", "@core/dom", "a", "b", "c", "d", "@x/e"]
 RANGES = ["^{0}.0.0", "^{0}.0.0", "~{0}.0.0", ">={0}.0.0", "{0}.x", "^{0}.0.0 || ^{1}.0.0", "*"]
 ASKS = 6
+LIMIT = 0.01
 
 
 def some_range(rng: random.Random) -> str:
@@ -126,7 +127,8 @@ def main() -> int:
                     print("  here:", found)
                     print("  npm: ", said and said[:300] if real is None else real)
     print(options.worlds, "worlds", dict(counts))
-    return 0
+    followed = counts["installed"] + counts["refused"]
+    return 1 if counts["different"] > LIMIT * followed else 0
 
 
 if __name__ == "__main__":

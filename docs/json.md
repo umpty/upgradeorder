@@ -24,6 +24,7 @@ A repository always has the fields `repository`, `path`, `ecosystem` (`composer`
 | `targets` | The packages that the wish matches |
 | `withoutWishedVersion` | The ones among them that have no such version and are left alone |
 | `orderChecked` | For npm: `yes` when the order was played with npm, `no` when it could not be, `left out` with `--no-npm-check`. Null for the others |
+| `npmVersion` | The version of npm that played the order, or null |
 | `orderNotCheckedBecause` | The reason when it is `no` |
 | `waves` | Objects with `wave`, counted from 1, and `repositories`, a list of steps |
 | `notCertain` | Steps for which something is not known. The changes are what would be done if it fits |

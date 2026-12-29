@@ -7,12 +7,15 @@ of the user is touched.
 """
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from collections.abc import Iterable, Mapping
@@ -24,6 +27,7 @@ from typing import TYPE_CHECKING, Self, override
 
 from upgradeorder.clean import clean
 from upgradeorder.model import BESIDE, Kind, Release, Requirement
+from upgradeorder.rules.base import RuleError
 from upgradeorder.rules.npm import NpmRules
 
 if TYPE_CHECKING:
@@ -51,8 +55,8 @@ class NotCheckedError(Exception):
     """The order cannot be checked with npm, and the reason."""
 
 
-def find_npm() -> str:
-    """The npm to play with, or the reason that there is none."""
+def find_npm() -> tuple[str, str]:
+    """The npm to play with and its version, or the reason that there is none."""
     wanted = os.environ.get(ENVIRONMENT) or "npm"
     found = shutil.which(wanted)
     if found is None:
@@ -63,9 +67,23 @@ def find_npm() -> str:
         )
     except (OSError, subprocess.SubprocessError) as error:
         raise NotCheckedError(f"npm cannot be started: {type(error).__name__}") from error
-    if done.returncode:
+    version = done.stdout.strip().splitlines()[:1]
+    if done.returncode or not version:
         raise NotCheckedError("npm does not answer to --version")
-    return found
+    return found, clean(version[0])[:40]
+
+
+def end(process: subprocess.Popen[str]) -> None:
+    """Ends an npm and everything that it started."""
+    if process.poll() is not None and os.name == "nt":
+        return
+    try:
+        if os.name == "nt":
+            process.kill()
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError, PermissionError, OSError:
+        return
 
 
 def manifest_of(release: Release) -> Json:
@@ -106,10 +124,16 @@ class Registry(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, packages: Mapping[str, Mapping[str, Release]], own: Mapping[str, str]):
+    def __init__(
+        self,
+        packages: Mapping[str, Mapping[str, Release]],
+        own: Mapping[str, str],
+        latest: Mapping[str, str | None],
+    ):
         super().__init__(("127.0.0.1", 0), Answers)
         self.packages = packages
         self.own = own
+        self.latest = latest
         self.stages: dict[str, frozenset[str]] = {}
 
     def packument(self, stage: str, name: str) -> Json | None:
@@ -128,11 +152,14 @@ class Registry(ThreadingHTTPServer):
         described = {
             number: manifest_of(release)
             | {"name": name, "version": number, "dist": distribution(name, number)}
+            | ({"deprecated": "deprecated"} if release.deprecated else {})
             for number, release in shown.items()
         }
+        wanted = self.latest.get(name)
+        newest = wanted if wanted in shown else RULES.ordered(shown)[-1]
         return {
             "name": name,
-            "dist-tags": {"latest": RULES.ordered(shown)[-1]},
+            "dist-tags": {"latest": newest},
             "versions": described,
         }
 
@@ -204,13 +231,102 @@ class Findings:
     stuck: dict[str, str] = field(default_factory=dict)
     held: dict[str, tuple[frozenset[str], str]] = field(default_factory=dict)
     cleared: set[str] = field(default_factory=set)
+    lenient: set[str] = field(default_factory=set)
 
     @property
     def is_empty(self) -> bool:
-        return not (self.later or self.victims or self.stuck or self.held or self.cleared)
+        return not (
+            self.later or self.victims or self.stuck or self.held or self.cleared or self.lenient
+        )
 
 
 type Call = tuple[str, str, frozenset[str]]
+
+
+WRAPPER = """
+import os, signal, subprocess, sys
+child = subprocess.Popen(sys.argv[1:])
+parent = os.getppid()
+while True:
+    try:
+        sys.exit(child.wait(timeout=0.5))
+    except subprocess.TimeoutExpired:
+        if os.getppid() != parent:
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+"""
+PREFIX = "upgradeorder-npm-"
+MARKER = ".upgradeorder"
+REFUSALS = ("ERESOLVE", "ETARGET", "E404", "ENOVERSIONS", "EOVERRIDE", "EINVALID")
+OWN = "own-process"
+
+
+def remove_what_was_left(base: Path) -> None:
+    """Directories of an earlier run of this program that was killed, and nothing else."""
+    for place in base.glob(f"{PREFIX}*"):
+        marker = place / MARKER
+        try:
+            pid = int(marker.read_text(encoding="utf-8").strip())
+        except OSError, ValueError:
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            shutil.rmtree(place, ignore_errors=True)
+        except PermissionError, OSError:
+            continue
+
+
+def lock_problem(lock: Mapping[str, object]) -> str | None:
+    """What `npm ls` would say is wrong in a lock file: a package that is missing or invalid."""
+    packages = lock.get("packages")
+    if not isinstance(packages, dict):
+        return "the lock file has no packages"
+    for place, entry in packages.items():
+        if not isinstance(entry, dict) or entry.get("link"):
+            continue
+        optional = entry.get("optionalDependencies")
+        meta = entry.get("peerDependenciesMeta")
+        for part in ("dependencies", "peerDependencies", "optionalDependencies", "devDependencies"):
+            if part == "devDependencies" and place:
+                continue
+            asked = entry.get(part)
+            for name, spec in asked.items() if isinstance(asked, dict) else ():
+                is_optional = part == "optionalDependencies" or (
+                    isinstance(meta, dict)
+                    and isinstance(meta.get(name), dict)
+                    and meta[name].get("optional") is True
+                )
+                if isinstance(optional, dict) and name in optional:
+                    is_optional = True
+                said = checked_edge(packages, place, name, str(spec), optional=is_optional)
+                if said:
+                    return said
+    return None
+
+
+def checked_edge(
+    packages: Mapping[str, object], place: str, name: str, spec: str, *, optional: bool
+) -> str | None:
+    found = None
+    here = place
+    while True:
+        path = f"{here}/node_modules/{name}" if here else f"node_modules/{name}"
+        if path in packages:
+            found = packages[path]
+            break
+        if not here:
+            break
+        here = here.rsplit("/node_modules/", 1)[0] if "/node_modules/" in here else ""
+    if not isinstance(found, dict):
+        return None if optional else f"missing: {name}@{spec} is not in the lock file"
+    version = found.get("version")
+    if not isinstance(version, str) or found.get("link"):
+        return None
+    try:
+        fits = RULES.allows(spec, version)
+    except RuleError:
+        return None
+    return None if fits else f"invalid: {name}@{version} does not satisfy {spec}"
 
 
 class Check:
@@ -226,79 +342,132 @@ class Check:
             if name != planner.rules.runtime
         }
         own = {name: planner.numbers[name] for name in planner.repositories}
-        self.registry = Registry(packages, own)
-        self.directory = Path(tempfile.mkdtemp(prefix="upgradeorder-"))
+        latest = {name: entry.latest for name, entry in universe.entries.items()}
+        self.registry = Registry(packages, own, latest)
+        remove_what_was_left(Path(tempfile.gettempdir()))
+        self.directory = Path(tempfile.mkdtemp(prefix=PREFIX))
+        (self.directory / MARKER).write_text(str(os.getpid()), encoding="utf-8")
         self.requirements: dict[str, tuple[Requirement, ...]] = {}
+        self.owners: dict[str, str] = {}
+        self.reaches: dict[str, frozenset[str]] = {}
         self.known: dict[Call, str | None] = {}
         self.lock = threading.Lock()
+        self.running: set[subprocess.Popen[str]] = set()
+        self.done = 0
+        self.progress = planner.start[4].progress
 
     def __enter__(self) -> Self:
         threading.Thread(target=self.registry.serve_forever, daemon=True).start()
         return self
 
     def __exit__(self, *_: object) -> None:
+        self.stop_all()
         self.registry.shutdown()
         self.registry.server_close()
         shutil.rmtree(self.directory, ignore_errors=True)
+
+    def stop_all(self) -> None:
+        with self.lock:
+            running = list(self.running)
+        for one in running:
+            end(one)
 
     def stage(self, released: frozenset[str]) -> str:
         name = hashlib.sha256("\0".join(sorted(released)).encode()).hexdigest()[:16]
         self.registry.stages[name] = released
         return name
 
-    def run_npm(
-        self, arguments: list[str], place: Path, stage: str
-    ) -> subprocess.CompletedProcess[str]:
+    def reach(self, name: str) -> frozenset[str]:
+        """The packages that a repository can come to by what it asks for, and what that asks."""
+        if name not in self.reaches:
+            entries = self.planner.universe.entries
+            found: set[str] = set()
+            waiting = [one.name for one in self.planner.requirements[name]]
+            while waiting:
+                one = waiting.pop()
+                if one in found or one not in entries:
+                    continue
+                found.add(one)
+                for release in entries[one].releases.values():
+                    waiting += [need.name for need in release.requirements]
+            self.reaches[name] = frozenset(found)
+        return self.reaches[name]
+
+    def run_npm(self, arguments: list[str], place: Path, stage: str) -> tuple[int, str]:
         address = f"http://127.0.0.1:{self.registry.server_port}/{stage}/"
         environment = {
             key: value
             for key, value in os.environ.items()
             if not key.lower().startswith(("npm_config_", "http_proxy", "https_proxy", "all_proxy"))
         } | {
-            "HOME": str(place),
             "npm_config_userconfig": str(place / "none"),
             "npm_config_globalconfig": str(place / "none-global"),
             "npm_config_update_notifier": "false",
+            "NODE_DISABLE_COMPILE_CACHE": "1",
             "NO_PROXY": "127.0.0.1",
             "no_proxy": "127.0.0.1",
         }
+        command = [
+            self.npm,
+            *arguments,
+            "--registry",
+            address,
+            "--cache",
+            str(self.directory / "cache"),
+        ]
+        if os.name != "nt":
+            command = [sys.executable, "-c", WRAPPER, *command]
         try:
-            return subprocess.run(
-                [
-                    self.npm,
-                    *arguments,
-                    "--registry",
-                    address,
-                    "--cache",
-                    str(self.directory / "cache"),
-                ],
+            process = subprocess.Popen(
+                command,
                 cwd=place,
                 env=environment,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=TIME_LIMIT,
-                check=False,
+                start_new_session=os.name != "nt",
             )
-        except subprocess.TimeoutExpired as error:
-            raise NotCheckedError("npm did not finish in time") from error
         except OSError as error:
             raise NotCheckedError(f"npm cannot be run: {type(error).__name__}") from error
+        with self.lock:
+            self.running.add(process)
+        try:
+            out, errors = process.communicate(timeout=TIME_LIMIT)
+        except subprocess.TimeoutExpired as error:
+            end(process)
+            raise NotCheckedError("npm did not finish in time") from error
+        finally:
+            end(process)
+            for stream in (process.stdout, process.stderr):
+                if stream:
+                    stream.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=5)
+            with self.lock:
+                self.running.discard(process)
+        return process.returncode, out + errors
 
-    def install(self, name: str, released: frozenset[str]) -> str | None:
+    def install(self, label: str, released: frozenset[str]) -> str | None:
         """None when npm installs it, and otherwise what npm says."""
-        asked = self.requirements[name]
-        key = (name, json.dumps(file_of(asked), sort_keys=True), released)
+        asked = self.requirements[label]
+        reached = released & self.reach(self.owners[label])
+        key = (label, json.dumps(file_of(asked), sort_keys=True), reached)
         with self.lock:
             if key in self.known:
                 return self.known[key]
         place = Path(tempfile.mkdtemp(dir=self.directory))
         (place / "package.json").write_text(key[1], encoding="utf-8")
-        stage = self.stage(released)
-        done = self.run_npm(INSTALL, place, stage)
-        said = None if done.returncode == 0 else reason_of(done.stdout + done.stderr)
-        if said is None:
-            listed = self.run_npm(["ls", "--all", "--package-lock-only"], place, stage)
-            said = None if listed.returncode == 0 else reason_of(listed.stdout + listed.stderr)
+        code, text = self.run_npm(INSTALL, place, self.stage(reached))
+        if code:
+            if not any(word in text for word in REFUSALS):
+                raise NotCheckedError(f"npm failed: {reason_of(text)}")
+            said: str | None = reason_of(text)
+        else:
+            try:
+                lock = json.loads((place / "package-lock.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise NotCheckedError("npm left no lock file") from error
+            said = lock_problem(lock)
         shutil.rmtree(place, ignore_errors=True)
         with self.lock:
             self.known[key] = said
@@ -308,11 +477,32 @@ class Check:
         """Gives the requirements of one state of a repository a label, so that calls can differ."""
         label = f"{name}\0{hash(requirements)}"
         self.requirements[label] = requirements
+        self.owners[label] = name.split("\0", maxsplit=1)[0]
         return label
 
-    def many(self, calls: list[tuple[str, frozenset[str]]]) -> list[str | None]:
-        with ThreadPoolExecutor(JOBS) as pool:
-            return list(pool.map(lambda call: self.install(*call), calls))
+    def many(self, calls: list[tuple[str, frozenset[str]]], what: str) -> list[str | None]:
+        """Every call, a few at once. Whatever goes wrong ends every npm that is still there."""
+        total = len(calls)
+        pool = ThreadPoolExecutor(JOBS)
+
+        def one(call: tuple[str, frozenset[str]]) -> str | None:
+            said = self.install(*call)
+            with self.lock:
+                self.done += 1
+                done = self.done
+            if self.progress:
+                self.progress(what, done, total)
+            return said
+
+        self.done = 0
+        try:
+            return list(pool.map(one, calls))
+        except BaseException:
+            self.stop_all()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        finally:
+            pool.shutdown(wait=True)
 
     def run(self) -> tuple[Findings, set[str]]:
         """Plays the plan. The second answer is the repositories that could not be played."""
@@ -336,7 +526,9 @@ class Check:
                 asked = self.as_asked(result)
                 self.changed[name] = self.with_requirements(name + "\0changed", asked)
         found = Findings()
-        said = self.many([(label, frozenset()) for label in self.plain.values()])
+        said = self.many(
+            [(label, frozenset()) for label in self.plain.values()], "as they are today"
+        )
         self.today = dict(zip(self.plain, said, strict=True))
         self.play_steps(found)
         self.play_the_rest(found)
@@ -366,7 +558,9 @@ class Check:
     def culprits(
         self, label: str, base: frozenset[str], candidates: list[str], own: str
     ) -> frozenset[str]:
-        said = self.many([(label, (base | {one}) - {own}) for one in candidates])
+        said = self.many(
+            [(label, (base | {one}) - {own}) for one in candidates], "which release breaks it"
+        )
         found = frozenset(one for one, text in zip(candidates, said, strict=True) if text)
         return found or frozenset(candidates)
 
@@ -390,7 +584,7 @@ class Check:
                 if self.today.get(name) is None:
                     calls.append((self.plain[name], reached - {name}))
                     index.append(("victim", name, place))
-        said = self.many(calls)
+        said = self.many(calls, "steps and the repositories that wait")
         for (kind, name, place), text in zip(index, said, strict=True):
             if text is None:
                 continue
@@ -420,7 +614,10 @@ class Check:
             for one in planner.plan.blocked
             if one.broken_later and not one.npm_says
         }
-        said = self.many([(self.plain[name], self.everything - {name}) for name in names])
+        said = self.many(
+            [(self.plain[name], self.everything - {name}) for name in names],
+            "what is held back or not affected",
+        )
         for name, text in zip(names, said, strict=True):
             if text is None and name in claimed:
                 found.cleared.add(name)
@@ -428,3 +625,30 @@ class Check:
                 reached = sorted(self.everything - {name})
                 culprits = self.culprits(self.plain[name], frozenset(), reached, name)
                 found.held[name] = (culprits, text)
+        self.play_held_back(found)
+
+    def lenient(self, name: str) -> str:
+        """The repository with the wished version and any version of everything else."""
+        targets = self.planner.goal.targets
+        asked = tuple(
+            replace(one, constraint=targets.get(one.name, "*"))
+            if one.kind in {Kind.NEEDS, Kind.DEVELOPMENT, Kind.PEER} and one.constraint != BESIDE
+            else one
+            for one in self.planner.requirements[name]
+        )
+        return self.with_requirements(name + "\0lenient", asked)
+
+    def play_held_back(self, found: Findings) -> None:
+        """What would be held back is tried once: when npm installs it, npm is right."""
+        planner = self.planner
+        names = [
+            planner.key(one.repository)
+            for one in planner.plan.blocked
+            if not one.broken_later and planner.key(one.repository) in self.plain
+        ]
+        labels = [self.lenient(name) for name in names]
+        said = self.many(
+            [(label, self.everything - {name}) for label, name in zip(labels, names, strict=True)],
+            "what would be held back",
+        )
+        found.lenient |= {name for name, text in zip(names, said, strict=True) if text is None}

@@ -19,6 +19,7 @@ NUMBER = r"(0|[1-9][0-9]*|[xX*])"
 PARTIAL = rf"[v=\s]*{NUMBER}(?:\.{NUMBER}(?:\.{NUMBER}(?:-({IDENTIFIERS}))?(?:\+{IDENTIFIERS})?)?)?"
 SIMPLE = re.compile(rf"(\^|~>?|>=|<=|>|<|=)?\s*(?:{PARTIAL})?")
 HYPHEN = re.compile(rf"\s*({PARTIAL})\s+-\s+({PARTIAL})\s*")
+WORD = re.compile(r"[A-Za-z][A-Za-z0-9._-]*")
 OPERATOR_SPACE = re.compile(r"(\^|~>?|>=|<=|>|<|=)\s+")
 PARTIAL_ONLY = re.compile(PARTIAL)
 
@@ -98,7 +99,20 @@ def parse_constraint(text: str) -> Constraint:
             groups.append(tuple(hyphen_comparators(hyphen[1], hyphen[6])))
             continue
         parts = OPERATOR_SPACE.sub(r"\1", alternative).split() or [""]
-        groups.append(tuple(one for part in parts for one in simple_comparators(part)))
+        found: list[Comparator] = []
+        words = 0
+        for part in parts:
+            try:
+                found += simple_comparators(part)
+            except RuleError:
+                if not WORD.fullmatch(part):
+                    raise
+                words += 1
+        if words and words == len(parts):
+            continue
+        groups.append(tuple(found))
+    if not groups:
+        raise RuleError(f"{text!r} is not a range")
     groups = [tuple(one for one in group if not one.is_any) for group in groups]
     if () in groups:
         groups = [()]
