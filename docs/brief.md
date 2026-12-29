@@ -95,8 +95,8 @@ None from the blueprint.
 
 ## Done
 
-- Random plans for each package manager are followed by the real one: every step installs at its own turn (npm: played with npm itself before the answer is given), everything held back cannot be installed with any change of its own, and after every wave the repositories that have not gone yet, and after the last wave every step, still install for Composer and Python. For npm the order is played with npm itself, and what npm refuses is changed or not certain; the numbers are in the README. A waiting step may be one wave later than needed, with a change that is not named; the proof fails when that is more than 3 percent of the waiting steps.
-- The rules for versions agree with the real libraries on a million random pairs.
+- Random plans for each package manager are followed by the real one: every step installs at its own turn (npm: the order is checked with npm before the answer is given), everything held back cannot be installed with any change of its own, and after every wave the repositories that have not gone yet, and after the last wave every step, still install for Composer and Python. A waiting step may be one wave later than needed, with a change that is not named; the proof fails when that is more than 3 percent of the waiting steps.
+- The rules for versions are compared with the real libraries on random pairs.
 - The order for a public family of packages is checked with the real package manager.
 - Nothing runs from a hostile clone, on Linux and macOS.
 - Every option, exit code and JSON field is documented and tested.

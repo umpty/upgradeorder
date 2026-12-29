@@ -44,7 +44,7 @@ Wave 2: after wave 1
     runs on PHP 8.4 or newer
 ```
 
-A repository goes as soon as a complete set of versions exists with which it can be installed. The advice is always to allow the new version beside the old one, so a release should not break a repository that is not ready. That is tried with npm, not assumed, see below.
+A repository goes as soon as a complete set of versions exists with which it can be installed. The advice is always to allow the new version beside the old one, so a release does not break a repository that is not ready. For npm the plan checks that with your npm.
 
 The wish is a package or a pattern with a version, or the language itself:
 
@@ -61,7 +61,7 @@ For each clone below the directory it reads `composer.json`, `package.json`, `pn
 
 | Part | Meaning |
 |---|---|
-| Wave | Can go now, or after the waves before it. The releases of one wave can be made in any order, each installs with the others released (tried in random worlds, see below) |
+| Wave | Can go now, or after the waves before it. The releases of one wave can be made in any order |
 | Not certain | Something is not known or not understood, and the reason is named. It is never called ready or held back, also when the wish seems to have nothing to do with it |
 | Held back | It cannot go, also not when it allows newer versions of everything it uses. The packages that are in the way are named, and the repositories that it waits for |
 | Not affected | Everything in it was understood, it installs as it is, and the wish does not reach it |
@@ -71,7 +71,7 @@ The exit code is 0 when every repository has a certain answer, 1 when it failed,
 
 ### What to know
 
-- Allowed is not tested. The plan is about what the package managers accept, not about whether the code works with the new version.
+- The plan is about what the package managers accept, not about whether your code works with the new version.
 - `fetch` sends the names of packages to Packagist, npm and PyPI. A name stays here when it has the owner of one of your repositories, or when a file of the repository says that it comes from another place: `.npmrc`, `.yarnrc.yml`, `repositories` of Composer, an index or a source of uv, Poetry, Pipfile or pip. A place that can have every name keeps all names of that repository here that no other repository asks for. The places of Nova (`nova.laravel.com`), Drupal (`packages.drupal.org`) and the PyTorch index only keep their own names. A file that exists and cannot be read or understood keeps all names of its repository, and says why. That counts for a link, `.yarnrc` of Yarn 1, `bunfig.toml`, `registries` in `pnpm-workspace.yaml`, `[[tool.pdm.source]]`, `pip.conf` and a list for pip that is not there. Settings outside the repositories are not read, and private registries are not asked.
 - `fetch` shows every name that it is going to send, in full, one line for each owner with its count and the smallest first. `--list file` writes that list to a file instead, to read it before you say yes. `--exclude` leaves an owner or a name out.
 - `fetch` always writes its data file and prints the names that stayed here, with the exact command that asks about them as well: the same command with `--include NAME`. `plan` says the same. Nothing is sent before you have seen the names and said yes, and `--yes` says it in advance.
@@ -82,13 +82,12 @@ The exit code is 0 when every repository has a certain answer, 1 when it failed,
 - The number of a coming release is a guess: the next minor version, or the next patch version before 1.0. The plan prints it, because others depend on it.
 - A package can have more versions than `fetch` reads: of the ones from npm and PyPI it takes the newest, the newest of every minor version and what is asked for exactly. Packages that only match in a few exact versions, such as `boto3` and `aiobotocore`, can end up as not certain.
 - npm does not search for versions that go together, so the plan names the ones to ask for: `needs chart 2.1.0, npm takes 2.3.0 by itself`. It is about npm 11 with `--strict-peer-deps`, also for repositories that use pnpm or Yarn, and it looks at the members of a workspace one by one. A repository with `overrides`, also in the root of its workspace, is not certain.
-- npm: the model only proposes the order. Then `plan` plays it with the npm of this machine (`npm install --package-lock-only --strict-peer-deps`, then `npm ls`), in a temporary directory, against a registry of its own on 127.0.0.1 that serves the fetched packages and the releases of the plan as far as each step has come. Nothing is published, no script runs, no repository is touched, nothing is asked from the network. Every step is installed at its turn and after the last wave, and every repository that has not gone yet or is held back is installed as it is after the releases before it. What npm refuses puts the release behind the repository that it breaks, or the step behind the release that breaks it, and the plan is played again, at most three times. When it does not come right, the step is not certain, with the reason that npm gave. A repository that npm refuses after the releases and cannot be moved is held back with `npm says`. `UPGRADEORDER_NPM` names another npm. `--no-npm-check` leaves the check out, and says so.
-- The check takes time, because npm starts for every call. `plan` shows on a terminal what is tried and how many calls are left. Only releases that a repository can reach are played for it, and every npm call starts npm once. Measured with `python -m tests.bench_npm`: 10 repositories 1.9 s without and 24 s with the check, 50 repositories 7 s and 111 s (before these changes 28 s and 343 s). 200 repositories were not measured again; they took 1,112 s before. `--no-npm-check` leaves it out.
-- The answer names the npm that checked it: `Order checked with npm 11.21.3`, and `npmVersion` in the JSON. Another major version of npm can say something else.
-- Not looked at for npm: the optional dependencies of packages. A package that has `optionalDependencies` whose package has a peer that does not go with the wish makes npm stop, and the plan then says that the repository can go, and the check does not see it either, because the registry of the check has no optional dependencies. Overrides, and packages that carry their dependencies along (`bundleDependencies`), are not looked at either.
-- Python: a package that was built again under the same version on PyPI is read by its first files, which `fetch` summarises. uv can then refuse what the plan says can go, for example `scikit-learn==1.4.0` with a wish for `numpy:>=2,<3`.
+- For npm, `plan` checks the order with the npm of your machine. It plays the waves in a temporary directory, against a registry of its own on 127.0.0.1 that serves the fetched packages and the planned releases. Nothing is published, no script runs, no repository is changed and nothing is asked from the network. What npm refuses is put in another order, or is not certain or held back, with the reason that npm gave. `UPGRADEORDER_NPM` names another npm, and `--no-npm-check` leaves the check out.
+- The check takes time, about half a minute for 10 repositories, two minutes for 50 and much longer for hundreds. A terminal shows how many calls are left.
+- The answer names the npm that checked it, `Order checked with npm 11.21.3` or `npmVersion` in the JSON, and holds for that version. Another major version of npm can say something else.
+- For npm, `overrides`, the optional dependencies of packages and packages that carry their dependencies along (`bundleDependencies`) are not looked at. When an optional dependency has a peer that does not go with the wish, the plan can say that a repository can go while npm stops.
+- A Python package that was built again under the same version on PyPI is read by its first files. uv can then refuse what the plan says can go, for example `scikit-learn==1.4.0` with a wish for `numpy:>=2,<3`.
 - Without npm, with an npm that does not start or does not finish in 90 seconds, every step says `order not checked with npm` and the exit code is 4. A plan is never called ready without it. Repositories that take a package from a directory beside them are not played, and say so.
-- What remains for npm: the registry only has the versions that `fetch` read, and your npm can be another version than the one that was tried. The proof on GitHub (seed 300000, 1,112 random worlds, 2,214 steps played again, with npm 11 and npm 10, also with a plan checked by one major and followed by the other) found no repository that stopped installing without the plan saying so after the plan was played. It found 2 wrong certain answers: one repository held back that could go with an unusual change, and one step that npm 10 refused where the plan was checked with npm 11. 1.4 percent of the 4,753 answers were not certain (0.7 to 3.0 percent per 139 worlds).
 - Requirements that are made by code, such as in `setup.py`, are not read, and the repository is named.
 
 ## Development
@@ -96,8 +95,6 @@ The exit code is 0 when every repository has a certain answer, 1 when it failed,
 ```sh
 make check
 ```
-
-`make prove` follows random plans with the real package managers, and needs PHP, Composer, Node and npm. `make bench` measures the budgets in [docs/brief.md](docs/brief.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
