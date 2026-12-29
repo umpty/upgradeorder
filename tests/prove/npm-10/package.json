@@ -2,6 +2,6 @@
   "name": "npm-10",
   "private": true,
   "dependencies": {
-    "npm": "10.9.11"
+    "npm": "12.2.3"
   }
 }
