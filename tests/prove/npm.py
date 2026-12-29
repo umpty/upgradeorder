@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 import random
 import sys
 import threading
@@ -405,7 +406,7 @@ class NpmWorld:
         address = f"http://127.0.0.1:{self.registry.server_port}/"
         result = quiet(
             [
-                "npm",
+                NPM,
                 *INSTALL.split(),
                 "--registry",
                 address,
@@ -418,7 +419,7 @@ class NpmWorld:
         if result.returncode:
             return result.stdout + result.stderr
         # npm can say that it is done and leave out what did not fit.
-        listed = quiet(["npm", "ls", "--all", "--package-lock-only"], place)
+        listed = quiet([NPM, "ls", "--all", "--package-lock-only"], place)
         return listed.stdout + listed.stderr if listed.returncode else None
 
     def possible(self, name: str, released: Published) -> Iterator[Json]:
@@ -456,6 +457,7 @@ class NpmWorld:
         return new
 
 
+NPM = os.environ.get("PROVE_NPM", "npm")
 INSTALL = (
     "install --package-lock-only --ignore-scripts --strict-peer-deps"
     " --no-audit --no-fund --loglevel=error"

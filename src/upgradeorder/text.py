@@ -4,7 +4,7 @@ from collections.abc import Iterable, Iterator
 
 from upgradeorder.clean import clean
 from upgradeorder.model import BESIDE, without_extra
-from upgradeorder.plan import Blocked, Move, Plan
+from upgradeorder.plan import NOT_CHECKED, Blocked, Move, Plan
 from upgradeorder.reasons import Reason, reasons
 from upgradeorder.report import Answer
 from upgradeorder.solver import Relation
@@ -25,6 +25,8 @@ def answer_lines(answer: Answer) -> Iterator[str]:
 def plan_lines(plan: Plan, answer: Answer) -> Iterator[str]:
     since = f"packages as of {answer.date}" if answer.date else "no data about other packages"
     yield f"{clean(str(plan.wish))} ({plan.ecosystem}), {since}"
+    if plan.npm.startswith(NOT_CHECKED):
+        yield f"Order not checked with npm, because {clean(plan.npm.removeprefix(NOT_CHECKED))}"
     for number, wave in enumerate(plan.waves, 1):
         yield ""
         yield f"Wave {number}: {'can go now' if number == 1 else f'after wave {number - 1}'}"
@@ -83,6 +85,10 @@ def work(move: Move, plan: Plan) -> Iterator[str]:
         yield "nothing to change"
     for name, file in move.shared:
         yield f"{clean(name)} uses the same line in {clean(file)} and is not ready"
+    if plan.npm and (
+        plan.npm.startswith(NOT_CHECKED) or move.repository.name in plan.npm_unchecked
+    ):
+        yield "order not checked with npm"
     if move.follows:
         yield f"goes after {listed(move.follows)}: sooner, one would break the other"
     if move.together:
@@ -178,6 +184,8 @@ def blocked_lines(blocked: Blocked, plan: Plan) -> Iterator[str]:
         yield "no combination of versions works"
     if blocked.development_only:
         yield "only for development, with --no-dev it can go"
+    if blocked.npm_says:
+        yield f"npm says: {clean(blocked.npm_says)}"
     if blocked.broken_later:
         yield "can be installed today, and not after the releases above" + (
             " without a change" if blocked.held else ""

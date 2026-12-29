@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from upgradeorder.clean import clean
 from upgradeorder.model import Problem, Repository, without_extra
-from upgradeorder.plan import Blocked, Move, Plan
+from upgradeorder.plan import LEFT_OUT, NOT_CHECKED, Blocked, Move, Plan
 from upgradeorder.reasons import reasons
 
 FORMAT = 1
@@ -37,6 +37,11 @@ class Answer:
             if without_extra(name) in self.kept.get(plan.ecosystem, {})
         }
         return tuple(sorted(found))
+
+    @property
+    def is_unchecked(self) -> bool:
+        """Whether the order of a package manager that is played with its own program was not."""
+        return any(plan.npm.startswith(NOT_CHECKED) or plan.npm_unchecked for plan in self.plans)
 
     @property
     def is_complete(self) -> bool:
@@ -79,11 +84,18 @@ def plan_document(plan: Plan, answer: Answer) -> dict[str, object]:
         "wish": clean(str(plan.wish)),
         "targets": list(map(clean, plan.targets)),
         "withoutWishedVersion": list(map(clean, plan.left_alone)),
+        "orderChecked": order_checked(plan),
+        "orderNotCheckedBecause": clean(plan.npm.removeprefix(NOT_CHECKED))
+        if plan.npm.startswith(NOT_CHECKED)
+        else None,
         "waves": [
-            {"wave": number, "repositories": [move_document(move) for move in wave]}
+            {
+                "wave": number,
+                "repositories": [move_document(move, plan) for move in wave],
+            }
             for number, wave in enumerate(plan.waves, 1)
         ],
-        "notCertain": [move_document(move) for move in plan.unsure],
+        "notCertain": [move_document(move, plan) for move in plan.unsure],
         "whyNoData": {
             clean(name): clean(why)
             for name in sorted({name for move in plan.unsure for name in move.guessed})
@@ -94,9 +106,22 @@ def plan_document(plan: Plan, answer: Answer) -> dict[str, object]:
     }
 
 
-def move_document(move: Move) -> dict[str, object]:
+def order_checked(plan: Plan) -> str | None:
+    """Whether the order was played with npm: yes, no, left out, or nothing to play."""
+    if not plan.npm:
+        return None
+    if plan.npm == LEFT_OUT:
+        return "left out"
+    return "no" if plan.npm.startswith(NOT_CHECKED) else "yes"
+
+
+def move_document(move: Move, plan: Plan) -> dict[str, object]:
     return {
         **identity(move.repository),
+        "orderChecked": order_checked(plan) == "yes"
+        and move.repository.name not in plan.npm_unchecked
+        if plan.npm
+        else None,
         "file": move.repository.manifest.file,
         "changes": [
             {
@@ -174,6 +199,7 @@ def blocked_document(blocked: Blocked) -> dict[str, object]:
         "onlyForDevelopment": blocked.development_only,
         "alsoWithoutTheWish": blocked.broken_today,
         "onlyAfterTheseReleases": blocked.broken_later,
+        "npmSays": clean(blocked.npm_says) if blocked.npm_says else None,
         "holds": [
             {"package": clean(name), "at": version, "insteadOf": taken}
             for name, version, taken in blocked.held

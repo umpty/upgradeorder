@@ -77,7 +77,7 @@ LATEST = 0.03
 def make_plan(directory: Path, options: list[str]) -> Json:
     command = [sys.executable, "-m", "upgradeorder", "plan", *options, "--json"]
     result = quiet(command, directory)
-    if result.returncode not in {0, 3}:
+    if result.returncode not in {0, 3, 4}:
         raise SystemExit(f"the plan failed: {result.stderr}")
     plan: Json = json.loads(result.stdout)["plans"][0]
     return plan
@@ -238,6 +238,9 @@ def main(make: Callable[[int, Path], World], cases: int = 0) -> int:
             failures += 1
             print(f"world {seed}: {line}", flush=True)
     print(len(seeds), "worlds", dict(counts), failures, "wrong")
+    answered = sum(counts[one] for one in ("goes", "held back", "not affected", "not certain"))
+    if answered:
+        print(f"{counts['not certain'] / answered:.1%} of the {answered} answers were not certain")
     too_late = counts["later than needed"] > LATEST * counts["waited"]
     if too_late:
         print(f"more than {LATEST:.0%} of the waiting steps could have gone earlier", flush=True)

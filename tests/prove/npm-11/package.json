@@ -1,0 +1,7 @@
+{
+  "name": "npm-11",
+  "private": true,
+  "dependencies": {
+    "npm": "11.21.3"
+  }
+}

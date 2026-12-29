@@ -29,10 +29,10 @@ from upgradeorder.text import answer_lines
 PROGRAM = "upgradeorder"
 MOST_LISTED = 5
 CLOSED_PIPE = errno.EINVAL if sys.platform == "win32" else errno.EPIPE
-DONE, FAILED, WRONG_USAGE, NOT_CERTAIN = range(4)
+DONE, FAILED, WRONG_USAGE, NOT_CERTAIN, NOT_CHECKED = range(5)
 CODES = (
     "exit codes: 0 every repository has a certain answer, 1 failed, 2 wrong usage, "
-    "3 something was not read or is not certain"
+    "3 something was not read or is not certain, 4 the order was not checked with npm"
 )
 
 
@@ -132,6 +132,11 @@ def arguments() -> argparse.ArgumentParser:
     )
     plan.add_argument(
         "--no-dev", action="store_true", help="leave out what is only needed for development"
+    )
+    plan.add_argument(
+        "--no-npm-check",
+        action="store_true",
+        help="do not play the order of npm repositories with the npm of this machine",
     )
     plan.add_argument("--json", action="store_true", help="one JSON document")
     return parser
@@ -319,7 +324,9 @@ def run_plan(options: argparse.Namespace) -> int:
             print_lines(kept_lines(options, known.options, answer.include))
         if known is None:
             sys.stderr.write(f"{PROGRAM}: run '{PROGRAM} fetch' first to know about packages\n")
-    return DONE if answer.is_complete else NOT_CERTAIN
+    if not answer.is_complete:
+        return NOT_CERTAIN
+    return NOT_CHECKED if answer.is_unchecked else DONE
 
 
 def plans_for(
@@ -338,7 +345,11 @@ def plans_for(
                 continue
             try:
                 planner = Planner(
-                    rules, own, packages.values(), one, Options(development=not options.no_dev)
+                    rules,
+                    own,
+                    packages.values(),
+                    one,
+                    Options(development=not options.no_dev, check=not options.no_npm_check),
                 )
                 plans.append(planner.solve())
             except WishError as error:
@@ -361,6 +372,14 @@ def run() -> int:
         return error.code
     except WebError as error:
         sys.stderr.write(f"{PROGRAM}: {clean(str(error))}\n")
+        return FAILED
+    except Exception as error:
+        kind = type(error).__name__
+        sys.stderr.write(
+            f"{PROGRAM}: no plan was made, because of an error in the program ({kind})\n"
+        )
+        if os.environ.get("UPGRADEORDER_DEBUG"):
+            raise
         return FAILED
 
 

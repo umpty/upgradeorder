@@ -137,8 +137,18 @@ class Work:
             },
         )
 
-    def run(self, *arguments: str | Path, environment: Mapping[str, str] | None = None) -> Result:
-        """Runs the program in this process, which is a lot faster than starting it."""
+    def run(
+        self,
+        *arguments: str | Path,
+        environment: Mapping[str, str] | None = None,
+        check: bool = False,
+    ) -> Result:
+        """Runs the program in this process, which is a lot faster than starting it.
+
+        A plan does not play the order with npm, unless asked, because that takes a lot of time.
+        """
+        if arguments and arguments[0] == "plan" and not check:
+            arguments = (*arguments, "--no-npm-check")
         output, errors = io.StringIO(), io.StringIO()
         with (
             mock.patch.object(sys, "argv", ["upgradeorder", *map(str, arguments)]),
@@ -153,13 +163,13 @@ class Work:
                 code = stopped.code if isinstance(stopped.code, int) else 1
         return Result(code, output.getvalue(), errors.getvalue())
 
-    def plan(self, *arguments: str, to: str = "frame/*:^8.0") -> Result:
+    def plan(self, *arguments: str, to: str = "frame/*:^8.0", check: bool = False) -> Result:
         save(self.known, self.data)
-        return self.run("plan", self.top, "--data", self.data, "--to", to, *arguments)
+        return self.run("plan", self.top, "--data", self.data, "--to", to, *arguments, check=check)
 
-    def answer(self, *arguments: str, to: str = "frame/*:^8.0") -> Json:
-        result = self.plan("--json", *arguments, to=to)
-        assert result.returncode in {0, 3}, result.stderr
+    def answer(self, *arguments: str, to: str = "frame/*:^8.0", check: bool = False) -> Json:
+        result = self.plan("--json", *arguments, to=to, check=check)
+        assert result.returncode in {0, 3, 4}, result.stderr
         document: Json = json.loads(result.stdout)
         return document
 
