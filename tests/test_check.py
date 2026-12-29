@@ -204,3 +204,43 @@ def test_a_release_that_npm_says_breaks_a_repository_is_not_called_certain(work:
         "@acme/r2"
     ]
     assert {one["repository"] for one in found["notCertain"]} == {"@acme/r3", "@acme/r4"}
+
+
+def test_a_break_that_the_model_claims_and_npm_does_not_see_is_dropped(
+    work: Work, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work.npm_package("frame", {"18.3.0": {}, "19.0.0": {}, "19.2.0": {}})
+    core = {"frame": "^18.0.0"}
+    newest = {"dependencies": {"part": "^9.0.0"}}
+    work.npm_package("table", {"1.0.0": {"peerDependencies": core}, "2.0.0": {}, "2.1.0": newest})
+    work.npm_package("part", {"1.0.0": {}})
+    work.npm("@acme/ui", {"dependencies": {**core, "table": "^1.0.0"}}, "v1.0.0")
+    work.npm_package("form", {"1.0.0": {"dependencies": {"@acme/ui": "^1.0.0"}}})
+    work.npm("@acme/site", {"dependencies": {"form": "^1.0.0"}})
+    before = work.answer(to="frame:^19.0.0")["plans"][0]
+    assert before["heldBack"][0]["onlyAfterTheseReleases"] is True
+    rounds: list[int] = []
+
+    class Fake:
+        def __init__(self, _planner: object, _npm: str) -> None:
+            return None
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def run(self) -> tuple[Findings, set[str]]:
+            rounds.append(1)
+            return Findings(cleared={"@acme/site"} if len(rounds) == 1 else set()), set()
+
+    monkeypatch.setattr("upgradeorder.plan.Check", Fake)
+    monkeypatch.setattr("upgradeorder.plan.find_npm", lambda: "npm")
+    save(work.known, work.data)
+    result = work.run(
+        "plan", work.top, "--data", work.data, "--to", "frame:^19.0.0", "--json", check=True
+    )
+    found = json.loads(result.stdout)["plans"][0]
+    assert found["heldBack"] == []
+    assert [one["repository"] for one in found["notAffected"]] == ["@acme/site"]

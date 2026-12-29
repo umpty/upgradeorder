@@ -23,6 +23,8 @@ A repository always has the fields `repository`, `path`, `ecosystem` (`composer`
 | `ecosystem`, `wish` | What this plan is about |
 | `targets` | The packages that the wish matches |
 | `withoutWishedVersion` | The ones among them that have no such version and are left alone |
+| `orderChecked` | For npm: `yes` when the order was played with npm, `no` when it could not be, `left out` with `--no-npm-check`. Null for the others |
+| `orderNotCheckedBecause` | The reason when it is `no` |
 | `waves` | Objects with `wave`, counted from 1, and `repositories`, a list of steps |
 | `notCertain` | Steps for which something is not known. The changes are what would be done if it fits |
 | `whyNoData` | For packages in `noDataAbout` below: why `fetch` has nothing about them, when it tried or left them out |
@@ -37,6 +39,7 @@ A repository always has the fields `repository`, `path`, `ecosystem` (`composer`
 | `changes` | `package`, `kind`, `from`, `to`, `file`, and `wished`: false when it only changes to make the wish possible. `kind` is `require`, `development`, `peer`, `engine`, `platform` or `extra` |
 | `release` | The number of the release that others wait for, or null |
 | `alreadyInFiles` | True when the files already allow the wish and only the release is missing |
+| `orderChecked` | For npm: true when this step was played with npm, false when not. Null for the others |
 | `goesAfterBecause` | Repositories whose release has to come first, because one of the two releases would break the other repository if it came sooner |
 | `sameLineAs` | Members of a pnpm workspace that use the same catalog line and are not ready |
 | `togetherWith` | Repositories that have to go at the same time, because they need each other |
@@ -69,6 +72,7 @@ A repository always has the fields `repository`, `path`, `ecosystem` (`composer`
 | `onlyForDevelopment` | True when it can go without its development requirements |
 | `alsoWithoutTheWish` | True when it cannot be installed today either |
 | `onlyAfterTheseReleases` | True when it can be installed today, and not after the releases in this plan |
+| `npmSays` | What npm said when it refused the repository as it is after the releases, with the releases, or null |
 | `holds` | `package`, `at` and `insteadOf`: with these older versions it can still be installed after them |
 
 A reason has `package` and `version`, the one that is in the way, or null and an empty text for the repository itself. `newest` tells whether that is its newest version. `relation` is `needs`, `conflicts` or `replaces`, with `other` and `constraint` for what it asks. `through` lists the packages that bring it. `member` is the member of a workspace that asks for it, when that is another one than this repository.

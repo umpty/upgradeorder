@@ -17,7 +17,7 @@ import tempfile
 import threading
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Self, override
@@ -27,6 +27,7 @@ from upgradeorder.model import BESIDE, Kind, Release, Requirement
 from upgradeorder.rules.npm import NpmRules
 
 if TYPE_CHECKING:
+    from upgradeorder.attempt import Possible
     from upgradeorder.plan import Planner
 
 ENVIRONMENT = "UPGRADEORDER_NPM"
@@ -202,10 +203,11 @@ class Findings:
     victims: dict[str, frozenset[str]] = field(default_factory=dict)
     stuck: dict[str, str] = field(default_factory=dict)
     held: dict[str, tuple[frozenset[str], str]] = field(default_factory=dict)
+    cleared: set[str] = field(default_factory=set)
 
     @property
     def is_empty(self) -> bool:
-        return not (self.later or self.victims or self.stuck or self.held)
+        return not (self.later or self.victims or self.stuck or self.held or self.cleared)
 
 
 type Call = tuple[str, str, frozenset[str]]
@@ -331,13 +333,35 @@ class Check:
             self.plain[name] = self.with_requirements(name, asked)
         for name, (result, _) in planner.turns.items():
             if name in self.plain:
-                self.changed[name] = self.with_requirements(name + "\0changed", result.requirements)
+                asked = self.as_asked(result)
+                self.changed[name] = self.with_requirements(name + "\0changed", asked)
         found = Findings()
         said = self.many([(label, frozenset()) for label in self.plain.values()])
         self.today = dict(zip(self.plain, said, strict=True))
         self.play_steps(found)
         self.play_the_rest(found)
         return found, skipped
+
+    def as_asked(self, result: Possible) -> tuple[Requirement, ...]:
+        """What the user then does: the wished version is asked for, and what is held is pinned."""
+        targets = self.planner.goal.targets
+        installed = result.installed
+        pinned = {name: at for name, at, _ in installed.held}
+        found = []
+        for one in result.requirements:
+            if one.name in pinned:
+                found.append(replace(one, constraint=pinned[one.name]))
+            elif one.name in targets and one.name in installed.versions:
+                found.append(replace(one, constraint=targets[one.name]))
+            else:
+                found.append(one)
+        named = {one.name for one in found}
+        found += [
+            Requirement(name, at, Kind.DEVELOPMENT)
+            for name, at in pinned.items()
+            if name not in named
+        ]
+        return tuple(found)
 
     def culprits(
         self, label: str, base: frozenset[str], candidates: list[str], own: str
@@ -391,9 +415,16 @@ class Check:
             for name in sorted(shown)
             if name in self.plain and name not in self.changed and self.today.get(name) is None
         ]
+        claimed = {
+            planner.key(one.repository)
+            for one in planner.plan.blocked
+            if one.broken_later and not one.npm_says
+        }
         said = self.many([(self.plain[name], self.everything - {name}) for name in names])
         for name, text in zip(names, said, strict=True):
-            if text is not None:
+            if text is None and name in claimed:
+                found.cleared.add(name)
+            elif text is not None and not planner.npm_broken.get(name, (None, ""))[1]:
                 reached = sorted(self.everything - {name})
                 culprits = self.culprits(self.plain[name], frozenset(), reached, name)
                 found.held[name] = (culprits, text)

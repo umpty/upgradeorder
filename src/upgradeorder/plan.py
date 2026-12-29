@@ -147,6 +147,8 @@ def learn(found: Findings, planner: Planner, learned: Learned, *, last: bool) ->
         doubts[name] = (*doubts.get(name, ()), f"npm refuses it at its own turn: {text}")
     for name, (by, text) in found.held.items():
         broken[name] = (by, f"{text} (after {planner.releases_of(by)})")
+    for name in found.cleared:
+        broken[name] = (frozenset(), "")
 
 
 def without_extras(edits: tuple[Edit, ...]) -> tuple[Edit, ...]:
@@ -177,6 +179,7 @@ class Planner:
         self.follows = dict(options.follows)
         self.more_doubts = dict(options.doubts)
         self.npm_broken = dict(options.npm_broken)
+        self.cleared = {name for name, (_, text) in self.npm_broken.items() if not text}
         self.turns: dict[str, tuple[Possible, frozenset[str]]] = {}
         self.rules = rules
         self.wish = wish
@@ -584,6 +587,8 @@ class Planner:
         nothing else changes for."""
         for repository in tuple(self.plan.unaffected):
             name = self.key(repository)
+            if name in self.cleared:
+                continue
             subject = self.subject(name, Goal())
             after = resolve(
                 self.universe, subject.question(subject.requirements, self.released, guess=False)
@@ -607,6 +612,8 @@ class Planner:
     def name_what_npm_broke(self) -> None:
         """What npm refused after the releases of the plan, and cannot be put in another place."""
         for name, (_by, text) in self.npm_broken.items():
+            if not text:
+                continue
             for repository in tuple(self.plan.unaffected):
                 if self.key(repository) == name:
                     self.plan.unaffected.remove(repository)
@@ -622,6 +629,8 @@ class Planner:
             name = self.key(one.repository)
             now = self.today(name)
             if one.broken_later or one.broken_today or not isinstance(now, Installed):
+                continue
+            if name in self.cleared:
                 continue
             subject = self.subject(name, Goal())
             question = subject.question(subject.requirements, self.released, guess=False)
