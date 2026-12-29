@@ -4,8 +4,6 @@
 
 Tells in which order many repositories that depend on each other can go to a new version of a language or framework, and what holds each of them back.
 
-Not released yet.
-
 ## Install and update
 
 ```sh
