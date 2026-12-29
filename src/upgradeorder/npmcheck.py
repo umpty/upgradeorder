@@ -75,10 +75,8 @@ def find_npm() -> tuple[str, str]:
 
 def end(process: subprocess.Popen[str]) -> None:
     """Ends an npm and everything that it started."""
-    if process.poll() is not None and os.name == "nt":
-        return
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             process.kill()
         else:
             os.killpg(process.pid, signal.SIGKILL)

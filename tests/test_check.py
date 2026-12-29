@@ -458,7 +458,6 @@ def test_nothing_is_left_running_after_a_kill_and_the_next_run_cleans_up(
     work: Work, tmp_path: Path
 ) -> None:
     import os  # noqa: PLC0415
-    import signal  # noqa: PLC0415
     import subprocess  # noqa: PLC0415
     import time  # noqa: PLC0415
 
@@ -478,7 +477,7 @@ def test_nothing_is_left_running_after_a_kill_and_the_next_run_cleans_up(
     sleeper = int(pid_file.read_text())
     left = list(Path(tempfile_dir()).glob(f"{npmcheck.PREFIX}*"))
     assert left
-    os.kill(program.pid, signal.SIGKILL)
+    program.kill()
     program.wait()
     for _ in range(100):
         try:
