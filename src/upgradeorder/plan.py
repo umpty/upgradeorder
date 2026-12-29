@@ -5,7 +5,7 @@ earlier step releases. Adding a release never makes an installation impossible, 
 repository as soon as it can go gives the shortest order.
 """
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -37,6 +37,10 @@ MOST_REPLANS = 4
 MOST_CHECKS = 3
 LEFT_OUT = "left out"
 NOT_CHECKED = "not checked: "
+LENIENT = (
+    "npm installs it with the wished version and any version of the rest, "
+    "so it is not held back, and no order was worked out"
+)
 TELLING = frozenset({Relation.NEEDS, Relation.CONFLICTS, Relation.REPLACES})
 NOT_FOR_USERS = frozenset({Kind.DEVELOPMENT, Kind.EXTRA})
 OWN_BUSINESS = frozenset({Kind.DEVELOPMENT, Kind.PLATFORM})
@@ -106,6 +110,7 @@ class Plan:
     blocked: list[Blocked] = field(default_factory=list)
     unaffected: list[Repository] = field(default_factory=list)
     npm: str = ""
+    npm_version: str = ""
     npm_unchecked: tuple[str, ...] = ()
 
 
@@ -116,6 +121,8 @@ class Options:
     follows: Mapping[str, frozenset[str]] = field(default_factory=dict)
     doubts: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     npm_broken: Mapping[str, tuple[frozenset[str], str]] = field(default_factory=dict)
+    npm_lenient: frozenset[str] = frozenset()
+    progress: Callable[[str, int, int], None] | None = None
 
 
 @dataclass
@@ -125,6 +132,7 @@ class Learned:
     follows: dict[str, frozenset[str]] = field(default_factory=dict)
     doubts: dict[str, tuple[str, ...]] = field(default_factory=dict)
     broken: dict[str, tuple[frozenset[str], str]] = field(default_factory=dict)
+    lenient: set[str] = field(default_factory=set)
 
 
 def learn(found: Findings, planner: Planner, learned: Learned, *, last: bool) -> None:
@@ -149,6 +157,7 @@ def learn(found: Findings, planner: Planner, learned: Learned, *, last: bool) ->
         broken[name] = (by, f"{text} (after {planner.releases_of(by)})")
     for name in found.cleared:
         broken[name] = (frozenset(), "")
+    learned.lenient |= found.lenient
 
 
 def without_extras(edits: tuple[Edit, ...]) -> tuple[Edit, ...]:
@@ -179,6 +188,7 @@ class Planner:
         self.follows = dict(options.follows)
         self.more_doubts = dict(options.doubts)
         self.npm_broken = dict(options.npm_broken)
+        self.lenient = set(options.npm_lenient)
         self.cleared = {name for name, (_, text) in self.npm_broken.items() if not text}
         self.turns: dict[str, tuple[Possible, frozenset[str]]] = {}
         self.rules = rules
@@ -377,7 +387,7 @@ class Planner:
     def played(self, planner: Planner, plan: Plan) -> Plan:
         """Plays the waves with npm, and again with a plan changed by what was refused."""
         try:
-            npm = find_npm()
+            npm, version = find_npm()
         except NotCheckedError as error:
             plan.npm = f"{NOT_CHECKED}{error}"
             plan.npm_unchecked = tuple(self.repositories)
@@ -392,11 +402,15 @@ class Planner:
                 plan.npm_unchecked = tuple(self.repositories)
                 return plan
             plan.npm, plan.npm_unchecked = "checked", tuple(sorted(skipped))
+            plan.npm_version = version
             if found.is_empty:
                 return plan
             learn(found, planner, learned, last=turn == MOST_CHECKS)
-            planner, plan = self.settle(learned.follows, learned.doubts, learned.broken)
+            planner, plan = self.settle(
+                learned.follows, learned.doubts, learned.broken, frozenset(learned.lenient)
+            )
             plan.npm, plan.npm_unchecked = "checked", tuple(sorted(skipped))
+            plan.npm_version = version
         return plan
 
     def settle(
@@ -404,11 +418,12 @@ class Planner:
         follows: Mapping[str, frozenset[str]] | None = None,
         doubts: Mapping[str, tuple[str, ...]] | None = None,
         broken: Mapping[str, tuple[frozenset[str], str]] | None = None,
+        lenient: frozenset[str] = frozenset(),
     ) -> tuple[Planner, Plan]:
         """A plan in which no release breaks what is not ready, and every advice installs."""
         planner = (
-            self.again(follows or {}, doubts or {}, broken or {})
-            if follows or doubts or broken
+            self.again(follows or {}, doubts or {}, broken or {}, lenient)
+            if follows or doubts or broken or lenient
             else self
         )
         follows = dict(follows or {})
@@ -432,7 +447,7 @@ class Planner:
                 return planner, plan
             for name, by in new.items():
                 follows[name] = follows.get(name, frozenset()) | by
-            planner = self.again(follows, doubts or {}, broken or {})
+            planner = self.again(follows, doubts or {}, broken or {}, lenient)
         texts: dict[str, tuple[str, ...]] = dict(doubts or {})
         for name, by in later.items():
             more = f"it cannot be installed after the release of {planner.releases_of(by)}"
@@ -440,7 +455,7 @@ class Planner:
         for name, by in victims.items():
             more = f"it cannot be installed as it is after the release of {planner.releases_of(by)}"
             texts[name] = (*texts.get(name, ()), more)
-        last = self.again(follows, texts, broken or {})
+        last = self.again(follows, texts, broken or {}, lenient)
         return last, last.solve_once()
 
     def again(
@@ -448,6 +463,7 @@ class Planner:
         follows: Mapping[str, frozenset[str]],
         doubts: Mapping[str, tuple[str, ...]] | None = None,
         broken: Mapping[str, tuple[frozenset[str], str]] | None = None,
+        lenient: frozenset[str] = frozenset(),
     ) -> Planner:
         rules, repositories, packages, wish, options = self.start
         return Planner(
@@ -455,7 +471,13 @@ class Planner:
             repositories,
             packages,
             wish,
-            replace(options, follows=follows, doubts=doubts or {}, npm_broken=broken or {}),
+            replace(
+                options,
+                follows=follows,
+                doubts=doubts or {},
+                npm_broken=broken or {},
+                npm_lenient=lenient,
+            ),
         )
 
     def broken_steps(self) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]:
@@ -1110,6 +1132,12 @@ class Planner:
             elif self.with_overrides(name):
                 self.plan.unsure.append(self.not_known(name, "without that it cannot go"))
                 continue
+            elif odd := self.not_understood_near(name, answer.facts):
+                self.plan.unsure.append(self.not_known(name, f"{odd} is not understood"))
+                continue
+            elif name in self.lenient:
+                self.plan.unsure.append(self.not_known(name, LENIENT))
+                continue
             else:
                 facts = answer.facts
             self.plan.blocked.append(self.blocked(name, waits_for, facts))
@@ -1221,6 +1249,15 @@ class Planner:
         accepts_all = self.repositories[name].manifest.lowest_stability == 0
         if accepts_all and self.rules.ecosystem == "composer":
             return "it accepts branches (minimum-stability dev), and only releases are looked at"
+        return None
+
+    def not_understood_near(self, name: str, facts: tuple[Fact, ...]) -> str | None:
+        """A requirement that was not understood, of this repository or of what is in its way."""
+        near = {one.name for one in self.requirements[name]}
+        near |= {one for fact in facts for one in (fact.package, fact.needs) if one}
+        for text in sorted(self.universe.not_understood):
+            if text.split(" ", 1)[0] in near:
+                return clean(text)
         return None
 
     def not_known(self, name: str, doubt: str) -> Move:

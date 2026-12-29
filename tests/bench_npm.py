@@ -1,6 +1,7 @@
 """Measures what playing the order with npm adds, for 10, 50 and 200 repositories."""
 
 import random
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -33,7 +34,7 @@ def fill(work: Work, repositories: int) -> None:
 
 
 def main() -> None:
-    for size in SIZES:
+    for size in [int(one) for one in sys.argv[1:]] or SIZES:
         with tempfile.TemporaryDirectory() as directory:
             work = Work(Path(directory))
             fill(work, size)

@@ -85,6 +85,7 @@ def plan_document(plan: Plan, answer: Answer) -> dict[str, object]:
         "targets": list(map(clean, plan.targets)),
         "withoutWishedVersion": list(map(clean, plan.left_alone)),
         "orderChecked": order_checked(plan),
+        "npmVersion": clean(plan.npm_version) if plan.npm_version else None,
         "orderNotCheckedBecause": clean(plan.npm.removeprefix(NOT_CHECKED))
         if plan.npm.startswith(NOT_CHECKED)
         else None,

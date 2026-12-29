@@ -324,9 +324,24 @@ def test_the_names_are_listed_by_owner_with_a_count_and_the_smallest_first(
     work.composer("acme/app", {**many, "globex/payroll": "^1.0", "other/a": "^1", "other/b": "^1"})
     _, output, _ = fetch(work, registry, "--dry-run")
     lines = [line for line in output.splitlines() if line.startswith("  ")]
-    assert lines[:3] == ["  globex (1): payroll", "  other (2): a, b", "  symfony (8)"]
+    everything = ", ".join(f"p{number}" for number in range(8))
+    assert lines[:3] == [
+        "  globex (1): payroll",
+        "  other (2): a, b",
+        f"  symfony (8): {everything}",
+    ]
     assert any("--exclude" in line for line in lines)
-    assert "symfony/p1" not in output
+
+
+def test_a_list_can_go_to_a_file_and_is_never_only_a_number(
+    work: Work, registry: Registry, tmp_path: Path
+) -> None:
+    many = {f"symfony/p{number}": "^1.0" for number in range(8)}
+    work.composer("acme/app", many)
+    _, output, _ = fetch(work, registry, "--dry-run", "--list", str(tmp_path / "names.txt"))
+    written = tmp_path / "names-composer.txt"
+    assert str(written) in output
+    assert "symfony (8): p0, p1" in written.read_text()
 
 
 def test_the_command_to_copy_says_to_leave_out_what_is_private(

@@ -27,7 +27,6 @@ from upgradeorder.scan import READERS, Scan, scan
 from upgradeorder.text import answer_lines
 
 PROGRAM = "upgradeorder"
-MOST_LISTED = 5
 CLOSED_PIPE = errno.EINVAL if sys.platform == "win32" else errno.EPIPE
 DONE, FAILED, WRONG_USAGE, NOT_CERTAIN, NOT_CHECKED = range(5)
 CODES = (
@@ -113,6 +112,12 @@ def arguments() -> argparse.ArgumentParser:
         "--exclude", action="append", default=[], metavar="pattern", help="never ask these names"
     )
     fetch.add_argument("--dry-run", action="store_true", help="only list the names")
+    fetch.add_argument(
+        "--list",
+        type=Path,
+        metavar="file",
+        help="write the list of names to this file, to read it before saying yes",
+    )
     fetch.add_argument("--yes", action="store_true", help="do not ask before the names are sent")
     for ecosystem, registry in REGISTRIES.items():
         fetch.add_argument(
@@ -180,7 +185,11 @@ def fetch(options: argparse.Namespace, web: Web) -> int:
         for registry in registries
     }
     for registry in registries:
-        print_lines(name_lines(names[registry.ecosystem], registry.address))
+        lines = list(name_lines(names[registry.ecosystem], registry.address))
+        if options.list:
+            written = write_list(options.list, lines, registry.ecosystem)
+            lines = [lines[0], f"  the names are in {clean(str(written))}"]
+        print_lines(lines)
     sys.stdout.flush()
     tell_problems(found)
     known = Known(now(), options=chosen_options(options))
@@ -271,17 +280,26 @@ def owner_lines(asked: Iterable[str]) -> Iterator[str]:
         who = owner(name)
         groups.setdefault(who or "", []).append(name[len(who) + 1 :] if who else name)
     for who, found in sorted(groups.items(), key=lambda one: (len(one[1]), one[0])):
-        hidden = who and len(found) > MOST_LISTED
         label = clean(who) if who else "no owner"
-        yield f"  {label} ({len(found)})" + ("" if hidden else ": " + ", ".join(map(clean, found)))
+        yield f"  {label} ({len(found)}): " + ", ".join(map(clean, found))
     if groups:
         yield "  leave an owner out with --exclude 'owner/*', and a name with --exclude name"
+
+
+def write_list(file: Path, lines: list[str], ecosystem: str) -> Path:
+    """The whole list, so that it can be read in full before anything is sent."""
+    target = file.with_name(f"{file.stem}-{ecosystem}{file.suffix}")
+    try:
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError as error:
+        raise StopError(f"{target} cannot be written: {error.strerror}") from error
+    return target
 
 
 def agreed() -> bool:
     if not (sys.stdin and sys.stdin.isatty()):
         return False
-    sys.stderr.write("Send these names? [y/N] ")
+    sys.stderr.write("The names above are sent. Send them? [y/N] ")
     sys.stderr.flush()
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
@@ -290,6 +308,17 @@ def progress(done: int, waiting: int) -> None:
     if sys.stderr.isatty():
         end = "\r\x1b[K" if waiting == 0 else ""
         sys.stderr.write(f"\r\x1b[K{done} packages, {waiting} in this round{end}")
+        sys.stderr.flush()
+
+
+def playing(what: str, done: int, waiting: int) -> None:
+    """What is tried with npm and how many calls are left."""
+    if sys.stderr.isatty():
+        left = waiting - done
+        end = "\r\x1b[K" if left == 0 else ""
+        sys.stderr.write(
+            f"\r\x1b[Kplaying the order with npm, {what}: {left} of {waiting} left{end}"
+        )
         sys.stderr.flush()
 
 
@@ -349,7 +378,11 @@ def plans_for(
                     own,
                     packages.values(),
                     one,
-                    Options(development=not options.no_dev, check=not options.no_npm_check),
+                    Options(
+                        development=not options.no_dev,
+                        check=not options.no_npm_check,
+                        progress=playing,
+                    ),
                 )
                 plans.append(planner.solve())
             except WishError as error:

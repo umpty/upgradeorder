@@ -493,3 +493,37 @@ def test_a_release_that_cannot_wait_for_what_it_breaks_is_not_certain(work: Work
     assert found["waves"] == []
     unsure = {one["repository"]: one["doubts"] for one in found["notCertain"]}
     assert "which waits for it" in " ".join(unsure["@acme/r4"])
+
+
+def test_a_range_with_a_word_in_it_is_read_as_npm_reads_it(frame: Work) -> None:
+    """Tailwind plugins ask for tailwindcss >=3.0.0 || insiders, and npm leaves the word out."""
+    frame.npm_package("tailwindcss", {"3.4.0": {}, "4.0.0": {}})
+    animate = {"peerDependencies": {"tailwindcss": ">=3.0.0 || insiders"}}
+    frame.npm_package("tailwindcss-animate", {"1.0.7": animate})
+    needs = {"devDependencies": {"tailwindcss": "^3.4.0", "tailwindcss-animate": "^1.0.7"}}
+    frame.npm("land", needs)
+    found = plan(frame, to="tailwindcss:^4.0.0")
+    assert list(steps(found)) == ["land"]
+    assert found["heldBack"] == []
+
+
+def test_a_range_that_is_only_a_word_is_a_doubt_and_never_held_back(frame: Work) -> None:
+    frame.npm_package("tailwindcss", {"3.4.0": {}, "4.0.0": {}})
+    animate = {"peerDependencies": {"tailwindcss": "insiders"}}
+    frame.npm_package("tailwindcss-animate", {"1.0.7": animate})
+    needs = {"devDependencies": {"tailwindcss": "^3.4.0", "tailwindcss-animate": "^1.0.7"}}
+    frame.npm("land", needs)
+    found = plan(frame, to="tailwindcss:^4.0.0")
+    assert found["heldBack"] == []
+    unsure = {one["repository"]: " ".join(one["doubts"]) for one in found["notCertain"]}
+    assert "insiders" in unsure["land"]
+
+
+def test_optional_dependencies_of_packages_are_not_looked_at(work: Work) -> None:
+    """Said in the README: the optional dependency of lib brings a peer that npm then refuses."""
+    work.npm_package("core", {"2.0.0": {}, "3.0.0": {}})
+    work.npm_package("native", {"1.0.0": {"peerDependencies": {"core": "^2.0.0"}}})
+    work.npm_package("lib", {"1.0.0": {"optionalDependencies": {"native": "^1.0.0"}}})
+    work.npm("@acme/app", {"dependencies": {"core": "^2.0.0", "lib": "^1.0.0"}})
+    found = plan(work, to="core:^3.0.0")
+    assert list(steps(found)) == ["@acme/app"]
