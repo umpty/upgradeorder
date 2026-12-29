@@ -49,8 +49,16 @@ jobs:
       - run: make bench
         if: matrix.proof == 'rules'
       - run: |
-          npm ci --prefix tests/prove/npm-10 --ignore-scripts --no-audit --no-fund
-          npm ci --prefix tests/prove/npm-11 --ignore-scripts --no-audit --no-fund
+          while read -r major version digest; do
+            mkdir -p "$RUNNER_TEMP/npm-$major"
+            curl -fsSL -o "$RUNNER_TEMP/npm.tgz" "https://registry.npmjs.org/npm/-/npm-$version.tgz"
+            echo "$digest  $RUNNER_TEMP/npm.tgz" | sha512sum -c -
+            tar -xzf "$RUNNER_TEMP/npm.tgz" -C "$RUNNER_TEMP/npm-$major"
+            test "$("$RUNNER_TEMP/npm-$major/package/bin/npm-cli.js" --version)" = "$version"
+          done <<'END'
+          10 10.9.11 3da90f8750d59cdb9ac567a167d74341cbc1026a49abb9271e20d62864b14f9f15d757035426732e1d8dfa98cc51a4f668a6e3cdfa5b82d73c31731e80dec88c
+          11 11.21.3 e427fe8c4f9772d6e11ffce338ea970be8adcbb79e73f4e4938425dfcb5feb0fb586da76c183c7984e1cd51d44b370d8db6ec0735e3e48bae5609c2406271b4e
+          END
         if: matrix.follower
       - run: make prove-${{ matrix.proof }} WORLDS="$WORLDS" SEED="$((SEED + PART * 1000))"
         if: github.event_name != 'pull_request' || matrix.part < 2
@@ -58,8 +66,8 @@ jobs:
           PART: ${{ matrix.part }}
           WORLDS: ${{ inputs.worlds || 80 }}
           SEED: ${{ inputs.seed || 0 }}
-          PROVE_NPM: ${{ matrix.follower && format('{0}/tests/prove/npm-{1}/node_modules/.bin/npm', github.workspace, matrix.follower) || 'npm' }}
-          UPGRADEORDER_NPM: ${{ matrix.planner && format('{0}/tests/prove/npm-{1}/node_modules/.bin/npm', github.workspace, matrix.planner) || 'npm' }}
+          PROVE_NPM: ${{ matrix.follower && format('{0}/npm-{1}/package/bin/npm-cli.js', runner.temp, matrix.follower) || 'npm' }}
+          UPGRADEORDER_NPM: ${{ matrix.planner && format('{0}/npm-{1}/package/bin/npm-cli.js', runner.temp, matrix.planner) || 'npm' }}
     env:
       UV_LOCKED: "1"
       UV_MANAGED_PYTHON: "1"
