@@ -1,7 +1,0 @@
-{
-  "name": "npm-10",
-  "private": true,
-  "dependencies": {
-    "npm": "10.9.11"
-  }
-}
