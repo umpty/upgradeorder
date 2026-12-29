@@ -49,8 +49,8 @@ jobs:
       - run: make bench
         if: matrix.proof == 'rules'
       - run: |
-          npm install --prefix "$RUNNER_TEMP/npm10" npm@10 --no-audit --no-fund
-          npm install --prefix "$RUNNER_TEMP/npm11" npm@11 --no-audit --no-fund
+          npm ci --prefix tests/prove/npm-10 --ignore-scripts --no-audit --no-fund
+          npm ci --prefix tests/prove/npm-11 --ignore-scripts --no-audit --no-fund
         if: matrix.follower
       - run: make prove-${{ matrix.proof }} WORLDS="$WORLDS" SEED="$((SEED + PART * 1000))"
         if: github.event_name != 'pull_request' || matrix.part < 2
@@ -58,8 +58,8 @@ jobs:
           PART: ${{ matrix.part }}
           WORLDS: ${{ inputs.worlds || 80 }}
           SEED: ${{ inputs.seed || 0 }}
-          PROVE_NPM: ${{ matrix.follower && format('{0}/npm{1}/node_modules/.bin/npm', runner.temp, matrix.follower) || 'npm' }}
-          UPGRADEORDER_NPM: ${{ matrix.planner && format('{0}/npm{1}/node_modules/.bin/npm', runner.temp, matrix.planner) || 'npm' }}
+          PROVE_NPM: ${{ matrix.follower && format('{0}/tests/prove/npm-{1}/node_modules/.bin/npm', github.workspace, matrix.follower) || 'npm' }}
+          UPGRADEORDER_NPM: ${{ matrix.planner && format('{0}/tests/prove/npm-{1}/node_modules/.bin/npm', github.workspace, matrix.planner) || 'npm' }}
     env:
       UV_LOCKED: "1"
       UV_MANAGED_PYTHON: "1"
