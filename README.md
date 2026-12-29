@@ -44,7 +44,7 @@ Wave 2: after wave 1
     runs on PHP 8.4 or newer
 ```
 
-A repository goes as soon as a complete set of versions exists with which it can be installed. The advice is always to allow the new version beside the old one, so a release should not break a repository that is not ready. That is tried, not assumed: after each wave every repository that has not gone yet, and every one that is held back, is installed again as it is, and every step is installed again after the last wave. What a release breaks is moved behind the repository that it breaks, or is said to be not certain, and a repository that is held back and breaks is named with the release.
+A repository goes as soon as a complete set of versions exists with which it can be installed. The advice is always to allow the new version beside the old one, so a release should not break a repository that is not ready. That is tried with npm, not assumed, see below.
 
 The wish is a package or a pattern with a version, or the language itself:
 
@@ -67,7 +67,7 @@ For each clone below the directory it reads `composer.json`, `package.json`, `pn
 | Not affected | Everything in it was understood, it installs as it is, and the wish does not reach it |
 | Not read | A file with dependencies that was found and not used |
 
-The exit code is 0 when every repository has a certain answer, 1 when it failed, 2 for wrong usage, and 3 when something was not read or is not certain.
+The exit code is 0 when every repository has a certain answer, 1 when it failed, 2 for wrong usage, 3 when something was not read or is not certain, and 4 when the answer is certain and the order of npm repositories could not be checked with npm.
 
 ### What to know
 
@@ -81,7 +81,9 @@ The exit code is 0 when every repository has a certain answer, 1 when it failed,
 - The number of a coming release is a guess: the next minor version, or the next patch version before 1.0. The plan prints it, because others depend on it.
 - A package can have more versions than `fetch` reads: of the ones from npm and PyPI it takes the newest, the newest of every minor version and what is asked for exactly. Packages that only match in a few exact versions, such as `boto3` and `aiobotocore`, can end up as not certain.
 - npm does not search for versions that go together, so the plan names the ones to ask for: `needs chart 2.1.0, npm takes 2.3.0 by itself`. It is about npm 11 with `--strict-peer-deps`, also for repositories that use pnpm or Yarn, and it looks at the members of a workspace one by one. A repository with `overrides`, also in the root of its workspace, is not certain.
-- What remains for npm: in 1,112 random worlds on GitHub (seeds 110000 and 120000, with npm 11 and distinct checksums), 4 repositories stopped installing after releases of the plan, or after the last wave, without the plan saying so (about 1 world in 280), and 1 repository was held back that npm would have installed. The program's copy of npm's placing of peers also differed from npm in 2 of about 1,560 random requests, without a visible effect on those plans. In the last run 1,152 steps were refused none at their own turn. A shape that the program cannot follow, such as peers that go round without end, is not certain. For Composer and uv none of 390 random worlds each had a repository that broke. The plan can also be later than needed: a step could have gone a wave earlier with a change that the plan does not name; the proof fails when that is more than 3 percent of the waiting steps.
+- npm: the model only proposes the order. Then `plan` plays it with the npm of this machine (`npm install --package-lock-only --strict-peer-deps`, then `npm ls`), in a temporary directory, against a registry of its own on 127.0.0.1 that serves the fetched packages and the releases of the plan as far as each step has come. Nothing is published, no script runs, no repository is touched, nothing is asked from the network. Every step is installed at its turn and after the last wave, and every repository that has not gone yet or is held back is installed as it is after the releases before it. What npm refuses puts the release behind the repository that it breaks, or the step behind the release that breaks it, and the plan is played again, at most three times. When it does not come right, the step is not certain, with the reason that npm gave. A repository that npm refuses after the releases and cannot be moved is held back with `npm says`. `UPGRADEORDER_NPM` names another npm. `--no-npm-check` leaves the check out, and says so.
+- Without npm, with an npm that does not start or does not finish in 90 seconds, every step says `order not checked with npm` and the exit code is 4. A plan is never called ready without it. Repositories that take a package from a directory beside them are not played, and say so.
+- What remains for npm: the registry only has the versions that `fetch` read, and your npm may be another version than the one that was tried. The proof on GitHub (below) counts the repositories that stop installing without the plan saying so, and the share of answers that are not certain.
 - Requirements that are made by code, such as in `setup.py`, are not read, and the repository is named.
 
 ## Development
